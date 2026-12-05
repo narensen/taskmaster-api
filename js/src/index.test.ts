@@ -1,0 +1,118 @@
+import assert from "node:assert/strict";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import test from "node:test";
+
+import { Taskmaster, TaskmasterError } from "./index.ts";
+
+async function readBody(req: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function send(res: ServerResponse, status: number, body: unknown): void {
+  const payload = JSON.stringify(body);
+  res.writeHead(status, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload) });
+  res.end(payload);
+}
+
+async function withDaemon(run: (baseUrl: string) => Promise<void>): Promise<void> {
+  const server = createServer(async (req, res) => {
+    const body = await readBody(req);
+    const url = req.url ?? "/";
+    const authed = req.headers.authorization === "Bearer tok-1";
+    if (req.method === "GET" && url === "/api/health") {
+      send(res, 200, { ok: true, version: "2.1.0", auth: { methods: ["pairing"] }, terminal: true });
+      return;
+    }
+    if (req.method === "POST" && url === "/api/pair") {
+      send(res, body.includes('"good"') ? 200 : 401, body.includes('"good"') ? { token: "tok-1" } : { error: "that code was refused" });
+      return;
+    }
+    if (!authed && (url.startsWith("/api/runs") || url === "/api/doctor")) {
+      send(res, 401, { error: "a token is required" });
+      return;
+    }
+    if (req.method === "GET" && url === "/api/runs") {
+      send(res, 200, { runs: [{ id: "run-1", phase: "awaiting_approval", needs_you: true, pages: [] }], seq: 3 });
+      return;
+    }
+    if (req.method === "GET" && url === "/api/runs/run-1") {
+      send(res, 200, { id: "run-1", phase: "awaiting_approval", prompt: "Add a button", pages: [] });
+      return;
+    }
+    if (req.method === "POST" && url === "/api/runs" && body.includes("Add a button") && body.includes('"yes":true')) {
+      send(res, 202, { id: "run-1" });
+      return;
+    }
+    if (req.method === "POST" && url === "/api/runs/run-1/approve" && body.includes("ship it")) {
+      send(res, 202, { id: "run-1" });
+      return;
+    }
+    if (req.method === "GET" && url === "/api/runs/run-1/events?after=1") {
+      send(res, 200, { next: 2, events: [{ kind: "done" }] });
+      return;
+    }
+    if (req.method === "GET" && url === "/api/doctor") {
+      send(res, 200, { ok: true });
+      return;
+    }
+    send(res, 404, { error: "no such route" });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("no port");
+  try {
+    await run(`http://127.0.0.1:${address.port}`);
+  } finally {
+    await new Promise<void>((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+  }
+}
+
+test("talks to the daemon surface", async () => {
+  await withDaemon(async (baseUrl) => {
+    const tm = new Taskmaster({ baseUrl, timeoutMs: 2000 });
+    const health = await tm.health();
+    assert.equal(health.ok, true);
+    assert.equal(health.version, "2.1.0");
+    assert.deepEqual(health.auth.methods, ["pairing"]);
+
+    await assert.rejects(tm.pair("nope"), (err: unknown) => {
+      assert.ok(err instanceof TaskmasterError);
+      assert.equal(err.status, 401);
+      assert.equal(err.message, "that code was refused");
+      return true;
+    });
+
+    const token = await tm.pair("good", { label: "laptop", kind: "agent" });
+    assert.equal(token, "tok-1");
+    tm.setToken(token);
+
+    const list = await tm.runs();
+    assert.equal(list.seq, 3);
+    assert.equal(list.runs[0].id, "run-1");
+    assert.equal(list.runs[0].needs_you, true);
+
+    const detail = await tm.run("run-1");
+    assert.equal(detail.prompt, "Add a button");
+
+    const accepted = await tm.start({ prompt: "Add a button", yes: true });
+    assert.equal(accepted.id, "run-1");
+    assert.equal((await tm.approve("run-1", "ship it")).id, "run-1");
+
+    const page = await tm.events("run-1", 1);
+    assert.equal(page.next, 2);
+    assert.equal(page.events.length, 1);
+    assert.deepEqual(await tm.doctor(), { ok: true });
+
+    tm.clearToken();
+    await assert.rejects(tm.runs(), (err: unknown) => {
+      assert.ok(err instanceof TaskmasterError);
+      assert.equal(err.status, 401);
+      assert.equal(err.message, "a token is required");
+      return true;
+    });
+
+    await assert.rejects(tm.call("GET", "api/health"), /path must start with \//);
+  });
+});

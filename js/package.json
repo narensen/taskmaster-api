@@ -1,0 +1,49 @@
+{
+  "name": "taskmaster-api",
+  "version": "0.1.0",
+  "description": "Client for the Taskmaster local daemon HTTP API",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepublishOnly": "npm run build",
+    "test": "node --experimental-strip-types --test src/index.test.ts"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/narensen/taskmaster-api.git",
+    "directory": "js"
+  },
+  "bugs": {
+    "url": "https://github.com/narensen/taskmaster-api/issues"
+  },
+  "homepage": "https://github.com/narensen/taskmaster-api/tree/main/js",
+  "keywords": [
+    "taskmaster",
+    "api",
+    "client",
+    "daemon"
+  ],
+  "author": "Naren Sengodan",
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "typescript": "^5.9.3"
+  }
+}

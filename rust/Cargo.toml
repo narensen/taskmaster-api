@@ -1,0 +1,18 @@
+[package]
+name = "taskmaster-api"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"
+description = "Client for the Taskmaster local daemon HTTP API"
+license = "MIT"
+repository = "https://github.com/narensen/taskmaster-api"
+homepage = "https://github.com/narensen/taskmaster-api"
+readme = "README.md"
+keywords = ["taskmaster", "http", "client", "api"]
+categories = ["api-bindings"]
+authors = ["Naren Sengodan"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }

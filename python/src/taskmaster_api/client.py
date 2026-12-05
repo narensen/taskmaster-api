@@ -1,0 +1,230 @@
+"""HTTP client for one Taskmaster daemon.
+
+``tm serve .`` listens on ``http://127.0.0.1:8737``. Health and pair need no
+token. Every other ``/api`` route needs ``Authorization: Bearer <token>``.
+"""
+
+from __future__ import annotations
+
+import json
+import urllib.error
+import urllib.request
+from typing import Any, Mapping, Optional
+
+DEFAULT_BASE_URL = "http://127.0.0.1:8737"
+VERSION = "0.1.0"
+
+
+class TaskmasterError(Exception):
+    """The daemon refused the request, or the response was not usable JSON.
+
+    ``status`` is ``0`` when no HTTP response arrived.
+    """
+
+    def __init__(self, status: int, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+class Taskmaster:
+    """Synchronous client. A token set here is sent on every request."""
+
+    def __init__(self, base_url: str = DEFAULT_BASE_URL, token: Optional[str] = None, timeout: float = 30) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.token = token
+        self.timeout = timeout
+
+    def with_token(self, token: str) -> "Taskmaster":
+        """A new client with the same origin and a different token."""
+        return Taskmaster(self.base_url, token, self.timeout)
+
+    def set_token(self, token: str) -> None:
+        self.token = token
+
+    def clear_token(self) -> None:
+        self.token = None
+
+    def health(self) -> dict[str, Any]:
+        """``GET /api/health``."""
+        return self._object(self.call("GET", "/api/health"))
+
+    def pair(self, code: str, label: Optional[str] = None, kind: Optional[str] = None) -> str:
+        """``POST /api/pair``. Returns the device token and does not store it.
+
+        ``kind`` is ``browser``, ``phone``, ``desktop``, ``machine``, or ``agent``.
+        """
+        body: dict[str, str] = {"code": code}
+        if label:
+            body["label"] = label
+        if kind:
+            body["kind"] = kind
+        parsed = self._object(self.call("POST", "/api/pair", body))
+        token = parsed.get("token")
+        if not isinstance(token, str) or not token:
+            raise TaskmasterError(0, "pair response had no token")
+        return token
+
+    def runs(self) -> dict[str, Any]:
+        """``GET /api/runs``. The body is ``{"runs": [...], "seq": n}``."""
+        return self._object(self.call("GET", "/api/runs"))
+
+    def runs_since(self, since: int) -> dict[str, Any]:
+        """``GET /api/runs?since=``. ``since`` is a previous ``seq``."""
+        return self._object(self.call("GET", f"/api/runs?since={since}"))
+
+    def run(self, run_id: str) -> dict[str, Any]:
+        """``GET /api/runs/{id}``."""
+        return self._object(self.call("GET", f"/api/runs/{_segment(run_id)}"))
+
+    def start(
+        self,
+        prompt: Optional[str] = None,
+        plan: Optional[Any] = None,
+        *,
+        yes: bool = False,
+        run_id: Optional[str] = None,
+        roles: Optional[Mapping[str, str]] = None,
+        models: Optional[Mapping[str, Optional[str]]] = None,
+        parallel: Optional[int] = None,
+        timeout_secs: Optional[int] = None,
+        template: Optional[str] = None,
+        max_cost_usd: Optional[float] = None,
+        mode: Optional[str] = None,
+        permission_mode: Optional[str] = None,
+        goal: Optional[str] = None,
+        goal_max_turns: Optional[int] = None,
+        computer_use: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        """``POST /api/runs``. Send a prompt or a plan, and not both.
+
+        The daemon answers ``202`` once the run is started. ``yes`` builds
+        without waiting for approval.
+        """
+        body: dict[str, Any] = {}
+        if run_id is not None:
+            body["id"] = run_id
+        if prompt is not None:
+            body["prompt"] = prompt
+        if plan is not None:
+            body["plan"] = plan
+        if yes:
+            body["yes"] = True
+        if roles:
+            body["roles"] = dict(roles)
+        if models:
+            body["models"] = dict(models)
+        if parallel is not None:
+            body["parallel"] = parallel
+        if timeout_secs is not None:
+            body["timeout_secs"] = timeout_secs
+        if template is not None:
+            body["template"] = template
+        if max_cost_usd is not None:
+            body["max_cost_usd"] = max_cost_usd
+        if mode is not None:
+            body["mode"] = mode
+        if permission_mode is not None:
+            body["permission_mode"] = permission_mode
+        if goal is not None:
+            body["goal"] = goal
+        if goal_max_turns is not None:
+            body["goal_max_turns"] = goal_max_turns
+        if computer_use is not None:
+            body["computer_use"] = computer_use
+        return self._object(self.call("POST", "/api/runs", body))
+
+    def approve(self, run_id: str, note: Optional[str] = None) -> dict[str, Any]:
+        """``POST /api/runs/{id}/approve``. ``note`` is read by the master first."""
+        body: dict[str, Any] = {"note": note} if note else {}
+        return self._object(self.call("POST", f"/api/runs/{_segment(run_id)}/approve", body))
+
+    def reject(self, run_id: str, prompt: Optional[str] = None) -> dict[str, Any]:
+        """``POST /api/runs/{id}/reject``. A prompt makes the run plan again."""
+        body: dict[str, Any] = {"prompt": prompt} if prompt else {}
+        return self._object(self.call("POST", f"/api/runs/{_segment(run_id)}/reject", body))
+
+    def resume(self, run_id: str) -> dict[str, Any]:
+        """``POST /api/runs/{id}/resume``."""
+        return self._object(self.call("POST", f"/api/runs/{_segment(run_id)}/resume", {}))
+
+    def cancel(self, run_id: str) -> dict[str, Any]:
+        """``POST /api/runs/{id}/cancel``."""
+        return self._object(self.call("POST", f"/api/runs/{_segment(run_id)}/cancel", {}))
+
+    def undo(self, run_id: str) -> Any:
+        """``POST /api/runs/{id}/undo``."""
+        return self.call("POST", f"/api/runs/{_segment(run_id)}/undo", {})
+
+    def events(self, run_id: str, after: Optional[int] = None) -> dict[str, Any]:
+        """``GET /api/runs/{id}/events``. ``after`` is the previous ``next``."""
+        query = "" if after is None else f"?after={after}"
+        return self._object(self.call("GET", f"/api/runs/{_segment(run_id)}/events{query}"))
+
+    def projects(self) -> Any:
+        """``GET /api/projects``."""
+        return self.call("GET", "/api/projects")
+
+    def providers(self) -> Any:
+        """``GET /api/providers``."""
+        return self.call("GET", "/api/providers")
+
+    def doctor(self) -> Any:
+        """``GET /api/doctor``."""
+        return self.call("GET", "/api/doctor")
+
+    def call(self, method: str, path: str, body: Optional[Any] = None) -> Any:
+        """Send any daemon route.
+
+        ``path`` starts with ``/``. ``body`` is JSON for requests that have one.
+        An empty success body becomes ``None``.
+        """
+        if not path.startswith("/") or "://" in path or "\0" in path:
+            raise TaskmasterError(0, f"path must start with /: {path}")
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        request = urllib.request.Request(self.base_url + path, data=data, method=method)
+        if body is not None:
+            request.add_header("Content-Type", "application/json")
+        if self.token:
+            request.add_header("Authorization", f"Bearer {self.token}")
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                raw = response.read()
+        except urllib.error.HTTPError as exc:
+            raw = exc.read()
+            raise TaskmasterError(exc.code, _error_message(raw, exc.code)) from None
+        except urllib.error.URLError as exc:
+            raise TaskmasterError(0, str(exc.reason)) from None
+        if not raw or not raw.strip():
+            return None
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except json.JSONDecodeError as exc:
+            raise TaskmasterError(0, "response was not JSON") from exc
+
+    @staticmethod
+    def _object(value: Any) -> dict[str, Any]:
+        if not isinstance(value, dict):
+            raise TaskmasterError(0, "response was not a JSON object")
+        return value
+
+
+def _segment(run_id: str) -> str:
+    from urllib.parse import quote
+
+    return quote(run_id, safe="")
+
+
+def _error_message(raw: bytes, status: int) -> str:
+    text = raw.decode("utf-8", errors="replace").strip()
+    if not text:
+        return f"HTTP {status}"
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return text
+    if isinstance(parsed, dict):
+        message = parsed.get("error")
+        if isinstance(message, str) and message:
+            return message
+    return text

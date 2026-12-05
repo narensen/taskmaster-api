@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "taskmaster-api"
+version = "0.1.0"
+description = "Client for the Taskmaster local daemon HTTP API"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.9"
+authors = [{ name = "Naren Sengodan" }]
+keywords = ["taskmaster", "api", "client", "daemon"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Operating System :: OS Independent",
+  "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/narensen/taskmaster-api"
+Repository = "https://github.com/narensen/taskmaster-api"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+taskmaster_api = ["py.typed"]

@@ -1,0 +1,203 @@
+//! The client against a tiny local daemon stand-in.
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use taskmaster_api::{Client, Error, StartRun};
+
+struct Server {
+    url: String,
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = TcpStream::connect(self.addr);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn serve() -> Server {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    let handle = std::thread::spawn(move || {
+        while !flag.load(Ordering::Relaxed) {
+            let Ok((mut stream, _)) = listener.accept() else { break };
+            if flag.load(Ordering::Relaxed) {
+                break;
+            }
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            if let Ok(request) = read_request(&mut stream) {
+                let (status, payload) = respond(&request.method, &request.path, &request.headers, &request.body);
+                let reason = if status == 200 { "OK" } else if status == 202 { "Accepted" } else { "Error" };
+                let raw = format!(
+                    "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                    payload.len()
+                );
+                let _ = stream.write_all(raw.as_bytes());
+            }
+        }
+    });
+    Server {
+        url: format!("http://{addr}"),
+        addr,
+        stop,
+        handle: Some(handle),
+    }
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers.iter().find(|(key, _)| key.eq_ignore_ascii_case(name)).map(|(_, value)| value.as_str())
+}
+
+fn respond(method: &str, path: &str, headers: &[(String, String)], body: &str) -> (u16, String) {
+    let authed = header(headers, "authorization") == Some("Bearer tok-1");
+    match (method, path) {
+        ("GET", "/api/health") => (
+            200,
+            r#"{"ok":true,"version":"2.1.0","auth":{"methods":["pairing"]},"terminal":true}"#.to_string(),
+        ),
+        ("POST", "/api/pair") => {
+            if body.contains("\"good\"") {
+                (200, r#"{"token":"tok-1"}"#.to_string())
+            } else {
+                (401, r#"{"error":"that code was refused"}"#.to_string())
+            }
+        }
+        ("GET", "/api/runs") if authed => (
+            200,
+            r#"{"runs":[{"id":"run-1","phase":"awaiting_approval","needs_you":true,"active":false,"cancelled":false,"pages":[]}],"seq":3}"#.to_string(),
+        ),
+        ("GET", "/api/runs/run-1") if authed => (
+            200,
+            r#"{"id":"run-1","phase":"awaiting_approval","prompt":"Add a button","pages":[]}"#.to_string(),
+        ),
+        ("POST", "/api/runs") if authed && body.contains("Add a button") && body.contains("\"yes\":true") => {
+            (202, r#"{"id":"run-1"}"#.to_string())
+        }
+        ("POST", "/api/runs/run-1/approve") if authed && body.contains("ship it") => (202, r#"{"id":"run-1"}"#.to_string()),
+        ("GET", "/api/runs/run-1/events?after=1") if authed => (200, r#"{"next":2,"events":[{"kind":"done"}]}"#.to_string()),
+        ("GET", "/api/doctor") if authed => (200, r#"{"ok":true}"#.to_string()),
+        ("GET", "/api/runs") | ("POST", "/api/runs") | ("GET", "/api/doctor") => (401, r#"{"error":"a token is required"}"#.to_string()),
+        _ => (404, r#"{"error":"no such route"}"#.to_string()),
+    }
+}
+
+struct Incoming {
+    method: String,
+    path: String,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+fn read_request(stream: &mut TcpStream) -> std::io::Result<Incoming> {
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 1024];
+    let header_end = loop {
+        let n = stream.read(&mut tmp)?;
+        if n == 0 {
+            break None;
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(pos) = buf.windows(4).position(|window| window == b"\r\n\r\n") {
+            break Some(pos);
+        }
+    };
+    let Some(header_end) = header_end else {
+        return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "no headers"));
+    };
+    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let mut lines = head.split("\r\n");
+    let request = lines.next().unwrap_or("");
+    let mut parts = request.split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let path = parts.next().unwrap_or("").to_string();
+    let mut headers = Vec::new();
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            headers.push((name.trim().to_string(), value.trim().to_string()));
+        }
+    }
+    let length = header(&headers, "content-length").and_then(|value| value.parse::<usize>().ok()).unwrap_or(0);
+    let mut rest = buf[header_end + 4..].to_vec();
+    while rest.len() < length {
+        let n = stream.read(&mut tmp)?;
+        if n == 0 {
+            break;
+        }
+        rest.extend_from_slice(&tmp[..n]);
+    }
+    rest.truncate(length);
+    Ok(Incoming {
+        method,
+        path,
+        headers,
+        body: String::from_utf8_lossy(&rest).to_string(),
+    })
+}
+
+#[test]
+fn talks_to_the_daemon_surface() {
+    let server = serve();
+    let mut tm = Client::with_timeout(&server.url, Duration::from_secs(2));
+
+    let health = tm.health().unwrap();
+    assert!(health.ok);
+    assert_eq!(health.version, "2.1.0");
+    assert_eq!(health.auth.methods, ["pairing"]);
+
+    let refused = tm.pair("nope", None, None).unwrap_err();
+    match refused {
+        Error::Status { status, message } => {
+            assert_eq!(status, 401);
+            assert_eq!(message, "that code was refused");
+        }
+        other => panic!("expected status error, got {other}"),
+    }
+
+    let token = tm.pair("good", Some("laptop"), Some("agent")).unwrap();
+    assert_eq!(token, "tok-1");
+    tm.set_token(token);
+
+    let list = tm.runs().unwrap();
+    assert_eq!(list.seq, 3);
+    assert_eq!(list.runs[0].id, "run-1");
+    assert!(list.runs[0].needs_you);
+
+    let detail = tm.run("run-1").unwrap();
+    assert_eq!(detail.prompt(), Some("Add a button"));
+
+    let accepted = tm.start(&StartRun::prompt("Add a button").auto_approve()).unwrap();
+    assert_eq!(accepted.id, "run-1");
+    assert_eq!(tm.approve("run-1", Some("ship it")).unwrap().id, "run-1");
+
+    let page = tm.events("run-1", Some(1)).unwrap();
+    assert_eq!(page.next, 2);
+    assert_eq!(page.events.len(), 1);
+
+    assert_eq!(tm.doctor().unwrap()["ok"], true);
+
+    tm.clear_token();
+    match tm.runs().unwrap_err() {
+        Error::Status { status, message } => {
+            assert_eq!(status, 401);
+            assert_eq!(message, "a token is required");
+        }
+        other => panic!("expected status error, got {other}"),
+    }
+
+    match tm.call("GET", "api/health", None).unwrap_err() {
+        Error::Transport(message) => assert!(message.contains("path must start with /"), "{message}"),
+        other => panic!("expected transport error, got {other}"),
+    }
+}
