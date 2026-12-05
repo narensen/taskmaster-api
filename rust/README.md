@@ -1,6 +1,6 @@
 # taskmaster-api
 
-Client for the [Taskmaster](https://github.com/narensen/Taskmaster) Computer agent running on your machine.
+Client for the [Taskmaster](https://github.com/narensen/Taskmaster) Computer agent running on your machine. The JavaScript and Python packages are this crate, compiled and loaded by a thin wrapper.
 
 `tm serve .` listens on `http://127.0.0.1:8737`. Pair first. Computer stays off until `computer_enable(true)`.
 

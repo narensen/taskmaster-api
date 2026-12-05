@@ -47,7 +47,7 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and path == "/api/runs/run-1":
             self._send(200, {"id": "run-1", "phase": "awaiting_approval", "prompt": "Add a button", "pages": []})
             return
-        if method == "POST" and path == "/api/runs" and "Add a button" in body and '"yes": true' in body:
+        if method == "POST" and path == "/api/runs" and "Add a button" in body and '"yes":true' in body:
             self._send(202, {"id": "run-1"})
             return
         if method == "POST" and path == "/api/runs/run-1/approve" and "ship it" in body:
@@ -62,7 +62,7 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and path == "/api/computer/status":
             self._send(200, {"enabled": False, "mode": "host", "install_hint": "turn it on"})
             return
-        if method == "POST" and path == "/api/computer/toggle" and '"enabled": true' in body:
+        if method == "POST" and path == "/api/computer/toggle" and '"enabled":true' in body:
             self._send(200, {"enabled": True, "mode": "host"})
             return
         if method == "POST" and path == "/api/computer/sessions" and "weather" in body:

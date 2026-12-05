@@ -1,7 +1,7 @@
 {
   "name": "taskmaster-api",
-  "version": "0.3.1",
-  "description": "Client for the Taskmaster Computer agent",
+  "version": "0.4.0",
+  "description": "Client for the Taskmaster Computer agent. The Rust crate, built for Node.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -14,6 +14,7 @@
   },
   "files": [
     "dist",
+    "native/taskmaster-api.node",
     "README.md",
     "LICENSE"
   ],
@@ -21,8 +22,11 @@
   "engines": {
     "node": ">=18"
   },
+  "os": ["linux"],
+  "cpu": ["x64"],
+  "libc": ["glibc"],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "cargo build --release -p taskmaster-api-node --manifest-path ../Cargo.toml && mkdir -p native && cp ../target/release/libtaskmaster_api_node.so native/taskmaster-api.node && tsc -p tsconfig.json",
     "prepublishOnly": "npm run build",
     "test": "node --experimental-strip-types --test src/index.test.ts"
   },

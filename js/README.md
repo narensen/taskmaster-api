@@ -1,6 +1,6 @@
 # taskmaster-api
 
-Client for the [Taskmaster](https://github.com/narensen/Taskmaster) Computer agent running on your machine.
+Client for the [Taskmaster](https://github.com/narensen/Taskmaster) Computer agent running on your machine. This package loads the Rust client compiled for Linux x86_64 (glibc 2.34 or newer).
 
 `tm serve .` listens on `http://127.0.0.1:8737`. Pair first. Computer stays off until `computerEnable(true)`.
 

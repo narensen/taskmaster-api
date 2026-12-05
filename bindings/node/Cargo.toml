@@ -1,0 +1,22 @@
+[package]
+name = "taskmaster-api-node"
+version = "0.4.0"
+edition = "2021"
+publish = false
+description = "Node build of the Taskmaster Computer client"
+license = "MIT"
+authors = ["Naren Sengodan"]
+repository = "https://github.com/narensen/taskmaster-api"
+homepage = "https://github.com/narensen/taskmaster-api"
+
+[lib]
+name = "taskmaster_api_node"
+crate-type = ["cdylib"]
+
+[dependencies]
+napi = { version = "2", default-features = false, features = ["napi4"] }
+napi-derive = "2"
+taskmaster-api = { path = "../../rust" }
+
+[build-dependencies]
+napi-build = "2"

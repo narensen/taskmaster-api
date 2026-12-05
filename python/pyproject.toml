@@ -1,29 +1,28 @@
 [build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+requires = ["maturin>=1.8,<2"]
+build-backend = "maturin"
 
 [project]
 name = "taskmaster-api"
-version = "0.3.1"
-description = "Client for the Taskmaster Computer agent"
+version = "0.4.0"
+description = "Client for the Taskmaster Computer agent. The Rust crate, built for Python."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.9"
 authors = [{ name = "Naren Sengodan" }]
-keywords = ["taskmaster", "api", "client", "daemon"]
+keywords = ["taskmaster", "computer", "agent", "api"]
 classifiers = [
   "Programming Language :: Python :: 3",
-  "Operating System :: OS Independent",
+  "Programming Language :: Rust",
+  "Operating System :: POSIX :: Linux",
   "Typing :: Typed",
 ]
-dependencies = []
 
 [project.urls]
 Homepage = "https://github.com/narensen/taskmaster-api"
 Repository = "https://github.com/narensen/taskmaster-api"
 
-[tool.setuptools.packages.find]
-where = ["src"]
-
-[tool.setuptools.package-data]
-taskmaster_api = ["py.typed"]
+[tool.maturin]
+module-name = "taskmaster_api.native"
+python-source = "src"
+compatibility = "linux"

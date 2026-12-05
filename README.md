@@ -16,7 +16,7 @@ session = tm.computer_start("Open Chrome and search for the weather")
 print(session["id"], session["status"])
 ```
 
-`0.3.1` connects every provider Taskmaster knows: `claude`, `agy`, `grok`, `codex`, `opencode`, and `openrouter`. `0.3.0` added MCP servers and PowerPoint and Word sessions. Computer from `0.2.0` stays the main surface. Coding-run methods from `0.1.0` are still there. `call(method, path, body)` sends any other route.
+`0.4.0` builds the Rust client into the JavaScript and Python packages. One implementation serves crates.io, npm, and PyPI. The published Node addon and Python wheel are Linux x86_64 and need glibc 2.34 or newer. `0.3.1` connects every provider Taskmaster knows: `claude`, `agy`, `grok`, `codex`, `opencode`, and `openrouter`. Computer stays the main surface.
 
 ```python
 for provider in ("claude", "agy", "grok", "codex", "opencode"):

@@ -26,6 +26,7 @@
 //! [`Client::make_pptx`] and [`Client::make_docx`] start a session that builds the file.
 //! [`Client::connect_provider`] connects any of `claude`, `agy`, `grok`, `codex`,
 //! `opencode`, and `openrouter`: a CLI is installed or signed in, and OpenRouter takes an API key.
+//! The npm and PyPI packages are this crate, compiled and loaded by a thin wrapper.
 //! Coding runs stay available. [`Client::call`] sends any other `/api` route.
 
 #![forbid(unsafe_code)]
@@ -37,6 +38,9 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+mod host;
+pub use host::{host_call, host_envelope, host_meta};
 
 /// Daemon address when `tm serve` is started with no bind flag.
 pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8737";
@@ -102,7 +106,7 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 /// `GET /api/health`. No token required.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Health {
     /// `true` when the process is serving.
     pub ok: bool,
@@ -116,7 +120,7 @@ pub struct Health {
 }
 
 /// Sign-in methods advertised by [`Health`].
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct AuthInfo {
     /// `pairing`, `account`, or both.
     #[serde(default)]
@@ -149,7 +153,7 @@ pub struct PageView {
 ///
 /// Fields the daemon adds later land in [`RunSummary::extra`] instead of
 /// failing the decode.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct RunSummary {
     /// Run id.
     pub id: String,
@@ -204,7 +208,7 @@ impl RunSummary {
 }
 
 /// `GET /api/runs`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct RunList {
     /// Runs, newest ordering as the daemon stores them.
     pub runs: Vec<RunSummary>,
@@ -219,7 +223,7 @@ pub struct RunList {
 }
 
 /// `GET /api/runs/{id}/events`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct EventPage {
     /// How many events the run has. Pass this as `after` on the next poll.
     pub next: u64,
@@ -228,7 +232,7 @@ pub struct EventPage {
 }
 
 /// Body of a `202` from start, approve, reject, resume, and cancel.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Accepted {
     /// Run id the daemon accepted.
     pub id: String,
@@ -238,7 +242,8 @@ pub struct Accepted {
 ///
 /// Send a prompt or a plan, and not both. The daemon rejects the request otherwise.
 /// A role left out uses the provider saved in the project settings.
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct StartRun {
     /// Run id. The daemon generates `run-` plus hex when this is omitted.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -316,7 +321,7 @@ impl StartRun {
 }
 
 /// What this machine can do for Computer. `GET /api/computer/status`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ComputerStatus {
     /// Local computer use is on.
     pub enabled: bool,
@@ -344,7 +349,7 @@ pub struct ComputerStatus {
 }
 
 /// A frame from `POST /api/computer/screen` or from an action that captured one.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ComputerScreen {
     /// `image/png` for a full capture.
     pub mime: String,
@@ -363,7 +368,7 @@ pub struct ComputerScreen {
 }
 
 /// One Computer session in `GET /api/computer/sessions`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ComputerSessionSummary {
     /// Session id.
     pub id: String,
@@ -393,7 +398,7 @@ pub struct ComputerSessionSummary {
 }
 
 /// One Computer agent session, including its steps and the latest screen.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ComputerSession {
     /// Session id.
     pub id: String,
@@ -429,24 +434,24 @@ pub struct ComputerSession {
 }
 
 /// Body of `POST /api/computer/sessions`. This starts the Computer agent.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ComputerTask {
     /// What the agent should do.
     pub task: String,
     /// Bot id. The daemon uses its default bot when this is omitted.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_id: Option<String>,
     /// Provider id, such as `grok` or `claude`.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
     /// Model id for that provider.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     /// Continue a previous session.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_session_id: Option<String>,
     /// Paths of files to hand the agent.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
 }
 
@@ -477,7 +482,7 @@ impl ComputerTask {
 }
 
 /// `POST /api/computer/act`.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct ComputerActResult {
     /// The action ran.
     pub ok: bool,
@@ -489,7 +494,7 @@ pub struct ComputerActResult {
 }
 
 /// One user MCP server saved on the daemon. Secrets are not returned; only their names are.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct McpServer {
     /// Name the agents see.
     pub name: String,
@@ -519,29 +524,29 @@ pub struct McpServer {
 }
 
 /// Body of `POST /api/mcp`. Adds or replaces a user MCP server.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct McpConnect {
     /// Name the agents see. Letters, digits, `-`, and `_`.
     pub name: String,
     /// Program to launch.
     pub command: String,
     /// Arguments after the command.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
     /// Environment variables that are not secrets.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
     /// Secret values. The daemon stores them in the OS keychain and does not echo them.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub secret_env: BTreeMap<String, String>,
     /// Roles allowed to use it.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<String>,
     /// Offer this server to agents. Omitted means the daemon turns it on.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
     /// A tool call waits for a person. Omitted means yes.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub require_approval: Option<bool>,
 }
 
@@ -562,7 +567,7 @@ impl McpConnect {
 }
 
 /// A PowerPoint, Word file, or other document the Computer studio saved.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Doc {
     /// Document id.
     pub id: String,
@@ -1076,5 +1081,13 @@ mod tests {
         assert_eq!(PROVIDER_INFO.len(), PROVIDERS.len());
         assert!(PROVIDER_INFO.iter().any(|info| info.id == "openrouter" && info.api_key));
         assert_eq!(PROVIDER_INFO.iter().filter(|info| !info.api_key).count(), 5);
+    }
+
+    #[test]
+    fn invoke_rejects_an_unknown_operation() {
+        let mut tm = Client::connect("http://127.0.0.1:9");
+        let err = tm.invoke("nope", "[]").unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("unknown operation"), "{message}");
     }
 }

@@ -1,30 +1,17 @@
-"""HTTP client for one Taskmaster daemon.
-
-``tm serve .`` listens on ``http://127.0.0.1:8737``. Health and pair need no
-token. Every other ``/api`` route needs ``Authorization: Bearer <token>``.
-"""
+"""Thin Python wrapper. Every call runs in the compiled Rust client."""
 
 from __future__ import annotations
 
 import json
-import urllib.error
-import urllib.request
 from typing import Any, Mapping, Optional
 
-DEFAULT_BASE_URL = "http://127.0.0.1:8737"
-VERSION = "0.3.1"
+from .native import Native, meta
 
-# Provider ids Taskmaster installs and signs in, in the app's order.
-# The five CLIs install and sign in. OpenRouter connects with an API key.
-PROVIDERS = ("claude", "agy", "grok", "codex", "opencode", "openrouter")
-PROVIDER_INFO = (
-    {"id": "claude", "name": "Claude Code", "api_key": False},
-    {"id": "agy", "name": "Antigravity", "api_key": False},
-    {"id": "grok", "name": "Grok Build", "api_key": False},
-    {"id": "codex", "name": "Codex", "api_key": False},
-    {"id": "opencode", "name": "OpenCode", "api_key": False},
-    {"id": "openrouter", "name": "OpenRouter", "api_key": True},
-)
+_META = json.loads(meta())
+DEFAULT_BASE_URL = _META["default_base_url"]
+VERSION = _META["version"]
+PROVIDERS = tuple(_META["providers"])
+PROVIDER_INFO = tuple(_META["provider_info"])
 
 
 class TaskmasterError(Exception):
@@ -40,59 +27,60 @@ class TaskmasterError(Exception):
 
 
 class Taskmaster:
-    """Synchronous client. A token set here is sent on every request."""
+    """The Rust client, loaded into Python. A token set here is sent on every request."""
 
     def __init__(self, base_url: str = DEFAULT_BASE_URL, token: Optional[str] = None, timeout: float = 30) -> None:
         self.base_url = base_url.rstrip("/")
-        self.token = token
         self.timeout = timeout
+        self._native = Native(self.base_url, int(timeout * 1000))
+        self.token: Optional[str] = None
+        if token:
+            self.set_token(token)
+
+    def _invoke(self, op: str, args: list[Any]) -> Any:
+        parsed = json.loads(self._native.invoke(op, json.dumps(args)))
+        if not parsed.get("ok"):
+            raise TaskmasterError(int(parsed.get("status") or 0), str(parsed.get("message") or "request failed"))
+        return parsed.get("value")
 
     def with_token(self, token: str) -> "Taskmaster":
         """A new client with the same origin and a different token."""
         return Taskmaster(self.base_url, token, self.timeout)
 
     def set_token(self, token: str) -> None:
+        self._invoke("set_token", [token])
         self.token = token
 
     def clear_token(self) -> None:
+        self._invoke("clear_token", [])
         self.token = None
 
     def health(self) -> dict[str, Any]:
         """``GET /api/health``."""
-        return self._object(self.call("GET", "/api/health"))
+        return self._invoke("health", [])
 
     def pair(self, code: str, label: Optional[str] = None, kind: Optional[str] = None) -> str:
-        """``POST /api/pair``. Returns the device token and does not store it.
-
-        ``kind`` is ``browser``, ``phone``, ``desktop``, ``machine``, or ``agent``.
-        """
-        body: dict[str, str] = {"code": code}
-        if label:
-            body["label"] = label
-        if kind:
-            body["kind"] = kind
-        parsed = self._object(self.call("POST", "/api/pair", body))
-        token = parsed.get("token")
+        """``POST /api/pair``. Returns the device token and does not store it."""
+        token = self._invoke("pair", [code, label, kind])
         if not isinstance(token, str) or not token:
             raise TaskmasterError(0, "pair response had no token")
         return token
 
     def computer_status(self) -> dict[str, Any]:
         """``GET /api/computer/status``."""
-        return self._object(self.call("GET", "/api/computer/status"))
+        return self._invoke("computer_status", [])
 
     def computer_enable(self, enabled: bool) -> dict[str, Any]:
-        """``POST /api/computer/toggle``. Turns Local computer use on or off."""
-        return self._object(self.call("POST", "/api/computer/toggle", {"enabled": enabled}))
+        """``POST /api/computer/toggle``."""
+        return self._invoke("computer_enable", [enabled])
 
     def computer_mode(self, mode: str) -> dict[str, Any]:
-        """``POST /api/computer/mode``. ``mode`` is ``host`` or ``virtual``."""
-        return self._object(self.call("POST", "/api/computer/mode", {"mode": mode}))
+        """``POST /api/computer/mode``."""
+        return self._invoke("computer_mode", [mode])
 
     def computer_sessions(self) -> list[Any]:
         """``GET /api/computer/sessions``."""
-        listed = self._object(self.call("GET", "/api/computer/sessions"))
-        sessions = listed.get("sessions")
+        sessions = self._invoke("computer_sessions", [])
         if not isinstance(sessions, list):
             raise TaskmasterError(0, "sessions response had no list")
         return sessions
@@ -107,7 +95,7 @@ class Taskmaster:
         parent_session_id: Optional[str] = None,
         attachments: Optional[list[str]] = None,
     ) -> dict[str, Any]:
-        """``POST /api/computer/sessions``. Starts the Computer agent on ``task``."""
+        """``POST /api/computer/sessions``."""
         body: dict[str, Any] = {"task": task}
         if bot_id is not None:
             body["bot_id"] = bot_id
@@ -119,54 +107,43 @@ class Taskmaster:
             body["parent_session_id"] = parent_session_id
         if attachments:
             body["attachments"] = attachments
-        return self._object(self.call("POST", "/api/computer/sessions", body))
+        return self._invoke("computer_start", [body])
 
     def computer_session(self, session_id: str) -> dict[str, Any]:
         """``GET /api/computer/sessions/{id}``."""
-        return self._object(self.call("GET", f"/api/computer/sessions/{_segment(session_id)}"))
+        return self._invoke("computer_session", [session_id])
 
     def computer_resume(self, session_id: str, note: Optional[str] = None) -> dict[str, Any]:
-        """``POST /api/computer/sessions/{id}/resume``. ``note`` is the next instruction."""
-        body: dict[str, Any] = {"note": note} if note else {}
-        return self._object(self.call("POST", f"/api/computer/sessions/{_segment(session_id)}/resume", body))
+        """``POST /api/computer/sessions/{id}/resume``."""
+        return self._invoke("computer_resume", [session_id, note])
 
     def computer_cancel(self, session_id: str) -> Any:
-        """``POST /api/computer/sessions/{id}/cancel``. Stops the agent."""
-        return self.call("POST", f"/api/computer/sessions/{_segment(session_id)}/cancel", {})
+        """``POST /api/computer/sessions/{id}/cancel``."""
+        return self._invoke("computer_cancel", [session_id])
 
     def computer_screen(self) -> dict[str, Any]:
-        """``POST /api/computer/screen``. ``data`` is base64 PNG bytes."""
-        return self._object(self.call("POST", "/api/computer/screen", {}))
+        """``POST /api/computer/screen``."""
+        return self._invoke("computer_screen", [])
 
     def computer_act(self, action: str, **args: Any) -> dict[str, Any]:
-        """``POST /api/computer/act``.
-
-        ``action`` is ``click``, ``click_text``, ``type``, ``press``, ``open_url``,
-        ``open_app``, and the other names the daemon accepts. Coordinates are a
-        0–1000 grid.
-        """
-        return self._object(self.call("POST", "/api/computer/act", {"action": action, **args}))
+        """``POST /api/computer/act``. Coordinates are a 0–1000 grid."""
+        return self._invoke("computer_act", [action, args])
 
     def computer_routines(self) -> Any:
         """``GET /api/computer/routines``."""
-        return self.call("GET", "/api/computer/routines")
+        return self._invoke("computer_routines", [])
 
     def computer_run_routine(self, routine_id: str) -> Any:
         """``POST /api/computer/routines/{id}/run``."""
-        return self.call("POST", f"/api/computer/routines/{_segment(routine_id)}/run", {})
+        return self._invoke("computer_run_routine", [routine_id])
 
     def builtin_mcp_url(self) -> str:
-        """URL of the daemon's own MCP endpoint.
-
-        Agents already get this server. It carries the dictionary, Computer,
-        and the document tools. ``connect_mcp`` adds another server.
-        """
-        return f"{self.base_url}/mcp"
+        """URL of the daemon's own ``/mcp`` endpoint."""
+        return self._invoke("builtin_mcp_url", [])
 
     def mcp_servers(self) -> list[Any]:
-        """``GET /api/mcp``. User MCP servers saved for this project."""
-        listed = self._object(self.call("GET", "/api/mcp"))
-        servers = listed.get("servers")
+        """``GET /api/mcp``."""
+        servers = self._invoke("mcp_servers", [])
         if not isinstance(servers, list):
             raise TaskmasterError(0, "mcp response had no list")
         return servers
@@ -183,10 +160,7 @@ class Taskmaster:
         enabled: Optional[bool] = None,
         require_approval: Optional[bool] = None,
     ) -> dict[str, Any]:
-        """``POST /api/mcp``. Adds or replaces a user MCP server.
-
-        ``secret_env`` values go to the OS keychain. The daemon does not echo them.
-        """
+        """``POST /api/mcp``. Secret values are not echoed."""
         body: dict[str, Any] = {"name": name, "command": command}
         if args:
             body["args"] = args
@@ -200,88 +174,58 @@ class Taskmaster:
             body["enabled"] = enabled
         if require_approval is not None:
             body["require_approval"] = require_approval
-        saved = self._object(self.call("POST", "/api/mcp", body))
-        server = saved.get("server")
-        if not isinstance(server, dict):
-            raise TaskmasterError(0, "mcp response had no server")
-        return server
+        return self._invoke("connect_mcp", [body])
 
     def disconnect_mcp(self, name: str) -> Any:
         """``POST /api/mcp/{name}/remove``."""
-        return self.call("POST", f"/api/mcp/{_segment(name)}/remove", {})
+        return self._invoke("disconnect_mcp", [name])
 
     def docs(self) -> list[Any]:
         """``GET /api/computer/docs``."""
-        listed = self._object(self.call("GET", "/api/computer/docs"))
-        docs = listed.get("docs")
+        docs = self._invoke("docs", [])
         if not isinstance(docs, list):
             raise TaskmasterError(0, "docs response had no list")
         return docs
 
     def doc(self, doc_id: str) -> dict[str, Any]:
         """``GET /api/computer/docs/{id}``."""
-        return self._object(self.call("GET", f"/api/computer/docs/{_segment(doc_id)}"))
+        return self._invoke("doc", [doc_id])
 
     def upload_doc(self, name: str, data_base64: str) -> dict[str, Any]:
-        """``POST /api/computer/files``. ``data_base64`` is the file bytes."""
-        return self._object(self.call("POST", "/api/computer/files", {"name": name, "data_base64": data_base64}))
+        """``POST /api/computer/files``."""
+        return self._invoke("upload_doc", [name, data_base64])
 
     def open_doc(self, doc_id: str) -> Any:
-        """``POST /api/computer/docs/{id}/open``. Opens the file in the host's default app."""
-        return self.call("POST", f"/api/computer/docs/{_segment(doc_id)}/open", {})
+        """``POST /api/computer/docs/{id}/open``."""
+        return self._invoke("open_doc", [doc_id])
 
     def make_pptx(self, title: str, brief: Optional[str] = None) -> dict[str, Any]:
-        """Start a Computer session that builds a PowerPoint with ``doc_create_pptx``."""
-        return self.computer_start(_document_task("PowerPoint", "doc_create_pptx", title, brief))
+        """Start a Computer session that builds a PowerPoint."""
+        return self._invoke("make_pptx", [title, brief])
 
     def make_docx(self, title: str, brief: Optional[str] = None) -> dict[str, Any]:
-        """Start a Computer session that builds a Word document with ``doc_create_docx``."""
-        return self.computer_start(_document_task("Word document", "doc_create_docx", title, brief))
+        """Start a Computer session that builds a Word document."""
+        return self._invoke("make_docx", [title, brief])
 
     def setup(self) -> dict[str, Any]:
-        """``GET /api/setup``. Each provider's install and sign-in state, plus runtimes and jobs."""
-        return self._object(self.call("GET", "/api/setup"))
+        """``GET /api/setup``."""
+        return self._invoke("setup", [])
 
     def connect_provider(self, provider_id: str, api_key: Optional[str] = None) -> Any:
-        """Connect any Taskmaster provider in one call.
-
-        The ids are ``PROVIDERS``: ``claude``, ``agy``, ``grok``, ``codex``,
-        ``opencode``, and ``openrouter``. Any other id the daemon knows is
-        accepted the same way.
-
-        A CLI is installed when it is missing, or signed in when it is already
-        installed. One that is installed and signed in returns
-        ``{"ok": true, "connected": true}``. ``openrouter``, and any provider
-        whose setup row has ``version`` ``api``, saves ``api_key`` instead.
-        """
-        segment = _segment(provider_id)
-        setup = self.setup()
-        match = _setup_provider(setup, provider_id)
-        if _provider_uses_api_key(provider_id, match):
-            if api_key is not None:
-                return self.call("POST", f"/api/setup/providers/{segment}/key", {"api_key": api_key})
-            if match is not None and match.get("signed_in") is True:
-                return {"ok": True, "connected": True, "id": provider_id}
-            raise TaskmasterError(0, f"{provider_id} connects with an API key. Pass the key to connect_provider.")
-        if api_key is not None:
-            raise TaskmasterError(0, f"{provider_id} signs in through its own CLI. Omit the API key to install or sign in.")
-        installed = bool(match and match.get("installed") is True)
-        if installed and match is not None and match.get("signed_in") is True:
-            return {"ok": True, "connected": True, "id": provider_id}
-        action = "login" if installed else "install"
-        return self.call("POST", f"/api/setup/providers/{segment}/{action}", {})
+        """Install, sign in, or save an API key for any Taskmaster provider."""
+        return self._invoke("connect_provider", [provider_id, api_key])
 
     def runs(self) -> dict[str, Any]:
-        """``GET /api/runs``. The body is ``{"runs": [...], "seq": n}``."""
-        return self._object(self.call("GET", "/api/runs"))
+        """``GET /api/runs``."""
+        return self._invoke("runs", [])
 
     def runs_since(self, since: int) -> dict[str, Any]:
-        """``GET /api/runs?since=``. ``since`` is a previous ``seq``."""
-        return self._object(self.call("GET", f"/api/runs?since={since}"))
+        """``GET /api/runs?since=``."""
+        return self._invoke("runs_since", [since])
 
     def run(self, run_id: str) -> dict[str, Any]:
         """``GET /api/runs/{id}``."""
-        return self._object(self.call("GET", f"/api/runs/{_segment(run_id)}"))
+        return self._invoke("run", [run_id])
 
     def start(
         self,
@@ -302,11 +246,7 @@ class Taskmaster:
         goal_max_turns: Optional[int] = None,
         computer_use: Optional[bool] = None,
     ) -> dict[str, Any]:
-        """``POST /api/runs``. Send a prompt or a plan, and not both.
-
-        The daemon answers ``202`` once the run is started. ``yes`` builds
-        without waiting for approval.
-        """
+        """``POST /api/runs``. Send a prompt or a plan, and not both."""
         body: dict[str, Any] = {}
         if run_id is not None:
             body["id"] = run_id
@@ -338,123 +278,44 @@ class Taskmaster:
             body["goal_max_turns"] = goal_max_turns
         if computer_use is not None:
             body["computer_use"] = computer_use
-        return self._object(self.call("POST", "/api/runs", body))
+        return self._invoke("start", [body])
 
     def approve(self, run_id: str, note: Optional[str] = None) -> dict[str, Any]:
-        """``POST /api/runs/{id}/approve``. ``note`` is read by the master first."""
-        body: dict[str, Any] = {"note": note} if note else {}
-        return self._object(self.call("POST", f"/api/runs/{_segment(run_id)}/approve", body))
+        """``POST /api/runs/{id}/approve``."""
+        return self._invoke("approve", [run_id, note])
 
     def reject(self, run_id: str, prompt: Optional[str] = None) -> dict[str, Any]:
-        """``POST /api/runs/{id}/reject``. A prompt makes the run plan again."""
-        body: dict[str, Any] = {"prompt": prompt} if prompt else {}
-        return self._object(self.call("POST", f"/api/runs/{_segment(run_id)}/reject", body))
+        """``POST /api/runs/{id}/reject``."""
+        return self._invoke("reject", [run_id, prompt])
 
     def resume(self, run_id: str) -> dict[str, Any]:
         """``POST /api/runs/{id}/resume``."""
-        return self._object(self.call("POST", f"/api/runs/{_segment(run_id)}/resume", {}))
+        return self._invoke("resume", [run_id])
 
     def cancel(self, run_id: str) -> dict[str, Any]:
         """``POST /api/runs/{id}/cancel``."""
-        return self._object(self.call("POST", f"/api/runs/{_segment(run_id)}/cancel", {}))
+        return self._invoke("cancel", [run_id])
 
     def undo(self, run_id: str) -> Any:
         """``POST /api/runs/{id}/undo``."""
-        return self.call("POST", f"/api/runs/{_segment(run_id)}/undo", {})
+        return self._invoke("undo", [run_id])
 
     def events(self, run_id: str, after: Optional[int] = None) -> dict[str, Any]:
-        """``GET /api/runs/{id}/events``. ``after`` is the previous ``next``."""
-        query = "" if after is None else f"?after={after}"
-        return self._object(self.call("GET", f"/api/runs/{_segment(run_id)}/events{query}"))
+        """``GET /api/runs/{id}/events``."""
+        return self._invoke("events", [run_id, after])
 
     def projects(self) -> Any:
         """``GET /api/projects``."""
-        return self.call("GET", "/api/projects")
+        return self._invoke("projects", [])
 
     def providers(self) -> Any:
         """``GET /api/providers``."""
-        return self.call("GET", "/api/providers")
+        return self._invoke("providers", [])
 
     def doctor(self) -> Any:
         """``GET /api/doctor``."""
-        return self.call("GET", "/api/doctor")
+        return self._invoke("doctor", [])
 
     def call(self, method: str, path: str, body: Optional[Any] = None) -> Any:
-        """Send any daemon route.
-
-        ``path`` starts with ``/``. ``body`` is JSON for requests that have one.
-        An empty success body becomes ``None``.
-        """
-        if not path.startswith("/") or "://" in path or "\0" in path:
-            raise TaskmasterError(0, f"path must start with /: {path}")
-        data = None if body is None else json.dumps(body).encode("utf-8")
-        request = urllib.request.Request(self.base_url + path, data=data, method=method)
-        if body is not None:
-            request.add_header("Content-Type", "application/json")
-        if self.token:
-            request.add_header("Authorization", f"Bearer {self.token}")
-        try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                raw = response.read()
-        except urllib.error.HTTPError as exc:
-            raw = exc.read()
-            raise TaskmasterError(exc.code, _error_message(raw, exc.code)) from None
-        except urllib.error.URLError as exc:
-            raise TaskmasterError(0, str(exc.reason)) from None
-        if not raw or not raw.strip():
-            return None
-        try:
-            return json.loads(raw.decode("utf-8"))
-        except json.JSONDecodeError as exc:
-            raise TaskmasterError(0, "response was not JSON") from exc
-
-    @staticmethod
-    def _object(value: Any) -> dict[str, Any]:
-        if not isinstance(value, dict):
-            raise TaskmasterError(0, "response was not a JSON object")
-        return value
-
-
-def _setup_provider(setup: Mapping[str, Any], provider_id: str) -> Optional[dict[str, Any]]:
-    providers = setup.get("providers")
-    if not isinstance(providers, list):
-        return None
-    for item in providers:
-        if isinstance(item, dict) and item.get("id") == provider_id:
-            return item
-    return None
-
-
-def _provider_uses_api_key(provider_id: str, provider: Optional[Mapping[str, Any]]) -> bool:
-    for info in PROVIDER_INFO:
-        if info["id"] == provider_id:
-            return bool(info["api_key"])
-    return provider is not None and provider.get("version") == "api"
-
-
-def _document_task(kind: str, tool: str, title: str, brief: Optional[str]) -> str:
-    task = f"Make a {kind} with {tool}. Title: {title}. Use one cohesive theme on every page."
-    if brief:
-        task = f"{task} {brief}"
-    return task
-
-
-def _segment(run_id: str) -> str:
-    from urllib.parse import quote
-
-    return quote(run_id, safe="")
-
-
-def _error_message(raw: bytes, status: int) -> str:
-    text = raw.decode("utf-8", errors="replace").strip()
-    if not text:
-        return f"HTTP {status}"
-    try:
-        parsed = json.loads(text)
-    except json.JSONDecodeError:
-        return text
-    if isinstance(parsed, dict):
-        message = parsed.get("error")
-        if isinstance(message, str) and message:
-            return message
-    return text
+        """Send any daemon route. ``path`` starts with ``/``."""
+        return self._invoke("call", [method, path, body])

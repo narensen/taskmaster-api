@@ -1,9 +1,12 @@
+target/
 rust/target/
 rust/Cargo.lock
 js/node_modules/
 js/dist/
+js/native/*.node
 js/*.tgz
 __pycache__/
 *.egg-info/
+*.so
 python/dist/
 python/build/
