@@ -16,7 +16,15 @@ session = tm.computer_start("Open Chrome and search for the weather")
 print(session["id"], session["status"])
 ```
 
-`0.2.0` is the Computer client. Coding-run methods from `0.1.0` are still there. `call(method, path, body)` sends any other route.
+`0.3.0` adds MCP servers, PowerPoint and Word sessions, and a one-call provider connector. Computer from `0.2.0` stays the main surface. Coding-run methods from `0.1.0` are still there. `call(method, path, body)` sends any other route.
+
+```python
+tm.connect_provider("grok")
+tm.connect_provider("openrouter", api_key="sk-...")
+tm.connect_mcp("linear", "npx", args=["-y", "mcp-remote"], secret_env={"LINEAR_API_KEY": "..."})
+session = tm.make_pptx("Q4 plan", "Three slides: goal, plan, ask")
+print(tm.docs())
+```
 
 | Language | Directory | Package |
 | --- | --- | --- |

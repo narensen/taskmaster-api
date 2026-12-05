@@ -21,11 +21,16 @@
 //!
 //! The typed surface drives Computer: turn it on, start an agent session, steer
 //! or stop it, and send a screen action (`click_text`, `type`, `open_url`, …).
+//! [`Client::connect_mcp`] saves a user MCP server. [`Client::builtin_mcp_url`]
+//! is the daemon's own `/mcp`, which already has Computer and the document tools.
+//! [`Client::make_pptx`] and [`Client::make_docx`] start a session that builds the file.
+//! [`Client::connect_provider`] installs a CLI, starts its sign-in, or saves an API key.
 //! Coding runs stay available. [`Client::call`] sends any other `/api` route.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -455,6 +460,107 @@ pub struct ComputerActResult {
     pub screen: Option<ComputerScreen>,
 }
 
+/// One user MCP server saved on the daemon. Secrets are not returned; only their names are.
+#[derive(Debug, Clone, Deserialize)]
+pub struct McpServer {
+    /// Name the agents see.
+    pub name: String,
+    /// Program to launch.
+    pub command: String,
+    /// Arguments after the command.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Environment variables that are not secrets.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// Secret variable names. Values stay in the OS keychain.
+    #[serde(default)]
+    pub secret_env_keys: Vec<String>,
+    /// Roles allowed to use it. Empty means every role except the verifier.
+    #[serde(default)]
+    pub roles: Vec<String>,
+    /// The daemon offers this server to agents.
+    #[serde(default)]
+    pub enabled: bool,
+    /// A tool call waits for a person.
+    #[serde(default)]
+    pub require_approval: bool,
+    /// Every other field the daemon sent.
+    #[serde(default, flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Body of `POST /api/mcp`. Adds or replaces a user MCP server.
+#[derive(Debug, Clone, Serialize)]
+pub struct McpConnect {
+    /// Name the agents see. Letters, digits, `-`, and `_`.
+    pub name: String,
+    /// Program to launch.
+    pub command: String,
+    /// Arguments after the command.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// Environment variables that are not secrets.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// Secret values. The daemon stores them in the OS keychain and does not echo them.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub secret_env: BTreeMap<String, String>,
+    /// Roles allowed to use it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<String>,
+    /// Offer this server to agents. Omitted means the daemon turns it on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// A tool call waits for a person. Omitted means yes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub require_approval: Option<bool>,
+}
+
+impl McpConnect {
+    /// A server launched as `command`, with no extra arguments.
+    pub fn new(name: impl Into<String>, command: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            command: command.into(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            secret_env: BTreeMap::new(),
+            roles: Vec::new(),
+            enabled: None,
+            require_approval: None,
+        }
+    }
+}
+
+/// A PowerPoint, Word file, or other document the Computer studio saved.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Doc {
+    /// Document id.
+    pub id: String,
+    /// File name, such as `Deck.pptx`.
+    #[serde(default)]
+    pub filename: String,
+    /// `pptx`, `docx`, `pdf`, `xlsx`, `text`, or `file`.
+    #[serde(default)]
+    pub kind: String,
+    /// Title shown on the card.
+    #[serde(default)]
+    pub title: String,
+    /// Path on this machine.
+    #[serde(default)]
+    pub path: String,
+    /// Daemon route that downloads the file.
+    #[serde(default)]
+    pub download_url: String,
+    /// Rendered pages, when the daemon made previews.
+    #[serde(default)]
+    pub page_count: u64,
+    /// Every other field the daemon sent.
+    #[serde(default, flatten)]
+    pub extra: Map<String, Value>,
+}
+
 /// HTTP client for one Taskmaster daemon.
 ///
 /// The client is synchronous. A token set here is sent on every request,
@@ -614,6 +720,97 @@ impl Client {
         self.call("POST", &format!("/api/computer/routines/{}/run", encode_segment(id)), Some(&serde_json::json!({})))
     }
 
+    /// URL of the daemon's own MCP endpoint.
+    ///
+    /// Agents already get this server. It carries the dictionary, Computer
+    /// (`computer_screen`, `computer_act`), and the document tools
+    /// (`doc_create_pptx`, `doc_create_docx`, `doc_edit_pptx`, `doc_edit_docx`,
+    /// `doc_inspect`, `doc_build_script`). [`Client::connect_mcp`] adds another server.
+    pub fn builtin_mcp_url(&self) -> String {
+        format!("{}/mcp", self.base)
+    }
+
+    /// `GET /api/mcp`. User MCP servers saved for this project.
+    pub fn mcp_servers(&self) -> Result<Vec<McpServer>, Error> {
+        let listed: McpList = self.call_json("GET", "/api/mcp", None)?;
+        Ok(listed.servers)
+    }
+
+    /// `POST /api/mcp`. Adds or replaces a user MCP server.
+    pub fn connect_mcp(&self, server: &McpConnect) -> Result<McpServer, Error> {
+        let body = serde_json::to_value(server).map_err(|err| Error::Decode(err.to_string()))?;
+        let saved: SavedMcp = self.call_json("POST", "/api/mcp", Some(&body))?;
+        Ok(saved.server)
+    }
+
+    /// `POST /api/mcp/{name}/remove`.
+    pub fn disconnect_mcp(&self, name: &str) -> Result<Value, Error> {
+        self.call("POST", &format!("/api/mcp/{}/remove", encode_segment(name)), Some(&serde_json::json!({})))
+    }
+
+    /// `GET /api/computer/docs`.
+    pub fn docs(&self) -> Result<Vec<Doc>, Error> {
+        let listed: DocList = self.call_json("GET", "/api/computer/docs", None)?;
+        Ok(listed.docs)
+    }
+
+    /// `GET /api/computer/docs/{id}`.
+    pub fn doc(&self, id: &str) -> Result<Doc, Error> {
+        self.call_json("GET", &format!("/api/computer/docs/{}", encode_segment(id)), None)
+    }
+
+    /// `POST /api/computer/files`. `data_base64` is the file bytes.
+    pub fn upload_doc(&self, name: &str, data_base64: &str) -> Result<Doc, Error> {
+        let body = serde_json::json!({ "name": name, "data_base64": data_base64 });
+        self.call_json("POST", "/api/computer/files", Some(&body))
+    }
+
+    /// `POST /api/computer/docs/{id}/open`. Opens the file in the host's default app.
+    pub fn open_doc(&self, id: &str) -> Result<Value, Error> {
+        self.call("POST", &format!("/api/computer/docs/{}/open", encode_segment(id)), Some(&serde_json::json!({})))
+    }
+
+    /// Starts a Computer session that builds a PowerPoint with `doc_create_pptx`.
+    pub fn make_pptx(&self, title: &str, brief: Option<&str>) -> Result<ComputerSession, Error> {
+        self.computer_start(&ComputerTask::new(document_task("PowerPoint", "doc_create_pptx", title, brief)))
+    }
+
+    /// Starts a Computer session that builds a Word document with `doc_create_docx`.
+    pub fn make_docx(&self, title: &str, brief: Option<&str>) -> Result<ComputerSession, Error> {
+        self.computer_start(&ComputerTask::new(document_task("Word document", "doc_create_docx", title, brief)))
+    }
+
+    /// `GET /api/setup`. Each provider's install and sign-in state, plus runtimes and jobs.
+    pub fn setup(&self) -> Result<Value, Error> {
+        self.call("GET", "/api/setup", None)
+    }
+
+    /// Connect a provider in one call.
+    ///
+    /// An `api_key` is saved for a provider that uses one (`openrouter`). Otherwise
+    /// this installs the CLI when it is missing, or starts its sign-in when it is
+    /// already installed. A provider that is installed and signed in returns
+    /// `{"ok":true,"connected":true}`.
+    pub fn connect_provider(&self, id: &str, api_key: Option<&str>) -> Result<Value, Error> {
+        let id_path = encode_segment(id);
+        if let Some(key) = api_key {
+            let body = serde_json::json!({ "api_key": key });
+            return self.call("POST", &format!("/api/setup/providers/{id_path}/key"), Some(&body));
+        }
+        let setup = self.setup()?;
+        let provider = setup
+            .get("providers")
+            .and_then(Value::as_array)
+            .and_then(|list| list.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id)));
+        let installed = provider.and_then(|item| item.get("installed")).and_then(Value::as_bool).unwrap_or(false);
+        let signed_in = provider.and_then(|item| item.get("signed_in")).and_then(Value::as_bool).unwrap_or(false);
+        if installed && signed_in {
+            return Ok(serde_json::json!({ "ok": true, "connected": true, "id": id }));
+        }
+        let action = if installed { "login" } else { "install" };
+        self.call("POST", &format!("/api/setup/providers/{id_path}/{action}"), Some(&serde_json::json!({})))
+    }
+
     /// `GET /api/runs`.
     pub fn runs(&self) -> Result<RunList, Error> {
         self.call_json("GET", "/api/runs", None)
@@ -723,6 +920,30 @@ impl Client {
 #[derive(Deserialize)]
 struct SessionList {
     sessions: Vec<ComputerSessionSummary>,
+}
+
+#[derive(Deserialize)]
+struct McpList {
+    servers: Vec<McpServer>,
+}
+
+#[derive(Deserialize)]
+struct SavedMcp {
+    server: McpServer,
+}
+
+#[derive(Deserialize)]
+struct DocList {
+    docs: Vec<Doc>,
+}
+
+fn document_task(kind: &str, tool: &str, title: &str, brief: Option<&str>) -> String {
+    let mut task = format!("Make a {kind} with {tool}. Title: {title}. Use one cohesive theme on every page.");
+    if let Some(brief) = brief {
+        task.push(' ');
+        task.push_str(brief);
+    }
+    task
 }
 
 fn note_body(note: Option<&str>) -> Value {

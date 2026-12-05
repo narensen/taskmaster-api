@@ -24,6 +24,19 @@ let acted = tm.computer_act("click_text", &[("text", serde_json::json!("Search")
 println!("{}", acted.result);
 ```
 
+Connect a provider, save an MCP server, or start a deck. `builtin_mcp_url` is the daemon's own `/mcp`, which already has Computer and the document tools.
+
+```rust
+tm.connect_provider("grok", None)?;
+tm.connect_provider("openrouter", Some("sk-..."))?;
+let mut linear = taskmaster_api::McpConnect::new("linear", "npx");
+linear.args = vec!["-y".into(), "mcp-remote".into()];
+linear.secret_env.insert("LINEAR_API_KEY".into(), "...".into());
+tm.connect_mcp(&linear)?;
+let deck = tm.make_pptx("Q4 plan", Some("Three slides: goal, plan, ask"))?;
+println!("{}", deck.id);
+```
+
 Coding-run methods (`start`, `approve`, `events`) remain. [`Client::call`](https://docs.rs/taskmaster-api) sends any other route.
 
 The same client is published for JavaScript (`npm install taskmaster-api`) and Python (`pip install taskmaster-api`).

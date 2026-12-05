@@ -9,7 +9,7 @@
 export const DEFAULT_BASE_URL = "http://127.0.0.1:8737";
 
 /** Package version. Independent of the Taskmaster app version. */
-export const VERSION = "0.2.0";
+export const VERSION = "0.3.0";
 
 /** The daemon refused the request, or the response was not usable JSON. `status` is `0` when no HTTP response arrived. */
 export class TaskmasterError extends Error {
@@ -182,6 +182,44 @@ export interface ComputerActResult {
   screen?: ComputerScreen;
 }
 
+/** One user MCP server from `GET /api/mcp`. Secrets are not returned; only their names are. */
+export interface McpServer {
+  name: string;
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+  secret_env_keys?: string[];
+  roles?: string[];
+  enabled?: boolean;
+  require_approval?: boolean;
+  [key: string]: unknown;
+}
+
+/** Body of `POST /api/mcp`. Adds or replaces a user MCP server. */
+export interface McpConnect {
+  name: string;
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+  /** Secret values. The daemon stores them and does not echo them. */
+  secret_env?: Record<string, string>;
+  roles?: string[];
+  enabled?: boolean;
+  require_approval?: boolean;
+}
+
+/** A document from `GET /api/computer/docs`. */
+export interface Doc {
+  id: string;
+  filename?: string;
+  kind?: string;
+  title?: string;
+  path?: string;
+  download_url?: string;
+  page_count?: number;
+  [key: string]: unknown;
+}
+
 type FetchImpl = typeof fetch;
 
 /**
@@ -306,6 +344,99 @@ export class Taskmaster {
     return this.call("POST", `/api/computer/routines/${encodeURIComponent(id)}/run`, {});
   }
 
+  /**
+   * URL of the daemon's own MCP endpoint.
+   * Agents already get this server. It carries the dictionary, Computer, and the document tools.
+   */
+  builtinMcpUrl(): string {
+    return `${this.baseUrl}/mcp`;
+  }
+
+  /** `GET /api/mcp`. User MCP servers saved for this project. */
+  async mcpServers(): Promise<McpServer[]> {
+    const listed = (await this.call("GET", "/api/mcp")) as { servers?: McpServer[] };
+    return listed.servers ?? [];
+  }
+
+  /** `POST /api/mcp`. Adds or replaces a user MCP server. */
+  async connectMcp(server: McpConnect): Promise<McpServer> {
+    const body: Record<string, unknown> = { name: server.name, command: server.command };
+    if (server.args?.length) body.args = server.args;
+    if (server.env && Object.keys(server.env).length > 0) body.env = server.env;
+    if (server.secret_env && Object.keys(server.secret_env).length > 0) body.secret_env = server.secret_env;
+    if (server.roles?.length) body.roles = server.roles;
+    if (server.enabled !== undefined) body.enabled = server.enabled;
+    if (server.require_approval !== undefined) body.require_approval = server.require_approval;
+    const saved = (await this.call("POST", "/api/mcp", body)) as { server?: McpServer };
+    if (!saved?.server || typeof saved.server.name !== "string") {
+      throw new TaskmasterError(0, "mcp response had no server");
+    }
+    return saved.server;
+  }
+
+  /** `POST /api/mcp/{name}/remove`. */
+  disconnectMcp(name: string): Promise<unknown> {
+    return this.call("POST", `/api/mcp/${encodeURIComponent(name)}/remove`, {});
+  }
+
+  /** `GET /api/computer/docs`. */
+  async docs(): Promise<Doc[]> {
+    const listed = (await this.call("GET", "/api/computer/docs")) as { docs?: Doc[] };
+    return listed.docs ?? [];
+  }
+
+  /** `GET /api/computer/docs/{id}`. */
+  doc(id: string): Promise<Doc> {
+    return this.call("GET", `/api/computer/docs/${encodeURIComponent(id)}`) as Promise<Doc>;
+  }
+
+  /** `POST /api/computer/files`. `dataBase64` is the file bytes. */
+  uploadDoc(name: string, dataBase64: string): Promise<Doc> {
+    return this.call("POST", "/api/computer/files", { name, data_base64: dataBase64 }) as Promise<Doc>;
+  }
+
+  /** `POST /api/computer/docs/{id}/open`. Opens the file in the host's default app. */
+  openDoc(id: string): Promise<unknown> {
+    return this.call("POST", `/api/computer/docs/${encodeURIComponent(id)}/open`, {});
+  }
+
+  /** Starts a Computer session that builds a PowerPoint with `doc_create_pptx`. */
+  makePptx(title: string, brief?: string): Promise<ComputerSession> {
+    return this.computerStart(documentTask("PowerPoint", "doc_create_pptx", title, brief));
+  }
+
+  /** Starts a Computer session that builds a Word document with `doc_create_docx`. */
+  makeDocx(title: string, brief?: string): Promise<ComputerSession> {
+    return this.computerStart(documentTask("Word document", "doc_create_docx", title, brief));
+  }
+
+  /** `GET /api/setup`. Each provider's install and sign-in state, plus runtimes and jobs. */
+  setup(): Promise<unknown> {
+    return this.call("GET", "/api/setup");
+  }
+
+  /**
+   * Connect a provider in one call.
+   * An API key is saved for a provider that uses one (`openrouter`). Otherwise this installs
+   * the CLI when it is missing, or starts its sign-in when it is already installed.
+   * A provider that is installed and signed in returns `{ok:true, connected:true}`.
+   */
+  async connectProvider(id: string, apiKey?: string): Promise<unknown> {
+    const encoded = encodeURIComponent(id);
+    if (apiKey !== undefined) {
+      return this.call("POST", `/api/setup/providers/${encoded}/key`, { api_key: apiKey });
+    }
+    const setup = (await this.setup()) as {
+      providers?: Array<{ id?: string; installed?: boolean; signed_in?: boolean | null }>;
+    };
+    const provider = setup.providers?.find((item) => item.id === id);
+    const installed = provider?.installed === true;
+    const signedIn = provider?.signed_in === true;
+    if (installed && signedIn) return { ok: true, connected: true, id };
+    const action = installed ? "login" : "install";
+    return this.call("POST", `/api/setup/providers/${encoded}/${action}`, {});
+  }
+
   /** `GET /api/runs`. */
   runs(): Promise<RunList> {
     return this.call("GET", "/api/runs") as Promise<RunList>;
@@ -421,4 +552,10 @@ export class Taskmaster {
     }
     return parsed;
   }
+}
+
+function documentTask(kind: string, tool: string, title: string, brief?: string): string {
+  let task = `Make a ${kind} with ${tool}. Title: ${title}. Use one cohesive theme on every page.`;
+  if (brief) task += ` ${brief}`;
+  return task;
 }

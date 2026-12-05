@@ -12,7 +12,7 @@ import urllib.request
 from typing import Any, Mapping, Optional
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8737"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 
 class TaskmasterError(Exception):
@@ -142,6 +142,119 @@ class Taskmaster:
     def computer_run_routine(self, routine_id: str) -> Any:
         """``POST /api/computer/routines/{id}/run``."""
         return self.call("POST", f"/api/computer/routines/{_segment(routine_id)}/run", {})
+
+    def builtin_mcp_url(self) -> str:
+        """URL of the daemon's own MCP endpoint.
+
+        Agents already get this server. It carries the dictionary, Computer,
+        and the document tools. ``connect_mcp`` adds another server.
+        """
+        return f"{self.base_url}/mcp"
+
+    def mcp_servers(self) -> list[Any]:
+        """``GET /api/mcp``. User MCP servers saved for this project."""
+        listed = self._object(self.call("GET", "/api/mcp"))
+        servers = listed.get("servers")
+        if not isinstance(servers, list):
+            raise TaskmasterError(0, "mcp response had no list")
+        return servers
+
+    def connect_mcp(
+        self,
+        name: str,
+        command: str,
+        *,
+        args: Optional[list[str]] = None,
+        env: Optional[Mapping[str, str]] = None,
+        secret_env: Optional[Mapping[str, str]] = None,
+        roles: Optional[list[str]] = None,
+        enabled: Optional[bool] = None,
+        require_approval: Optional[bool] = None,
+    ) -> dict[str, Any]:
+        """``POST /api/mcp``. Adds or replaces a user MCP server.
+
+        ``secret_env`` values go to the OS keychain. The daemon does not echo them.
+        """
+        body: dict[str, Any] = {"name": name, "command": command}
+        if args:
+            body["args"] = args
+        if env:
+            body["env"] = dict(env)
+        if secret_env:
+            body["secret_env"] = dict(secret_env)
+        if roles:
+            body["roles"] = roles
+        if enabled is not None:
+            body["enabled"] = enabled
+        if require_approval is not None:
+            body["require_approval"] = require_approval
+        saved = self._object(self.call("POST", "/api/mcp", body))
+        server = saved.get("server")
+        if not isinstance(server, dict):
+            raise TaskmasterError(0, "mcp response had no server")
+        return server
+
+    def disconnect_mcp(self, name: str) -> Any:
+        """``POST /api/mcp/{name}/remove``."""
+        return self.call("POST", f"/api/mcp/{_segment(name)}/remove", {})
+
+    def docs(self) -> list[Any]:
+        """``GET /api/computer/docs``."""
+        listed = self._object(self.call("GET", "/api/computer/docs"))
+        docs = listed.get("docs")
+        if not isinstance(docs, list):
+            raise TaskmasterError(0, "docs response had no list")
+        return docs
+
+    def doc(self, doc_id: str) -> dict[str, Any]:
+        """``GET /api/computer/docs/{id}``."""
+        return self._object(self.call("GET", f"/api/computer/docs/{_segment(doc_id)}"))
+
+    def upload_doc(self, name: str, data_base64: str) -> dict[str, Any]:
+        """``POST /api/computer/files``. ``data_base64`` is the file bytes."""
+        return self._object(self.call("POST", "/api/computer/files", {"name": name, "data_base64": data_base64}))
+
+    def open_doc(self, doc_id: str) -> Any:
+        """``POST /api/computer/docs/{id}/open``. Opens the file in the host's default app."""
+        return self.call("POST", f"/api/computer/docs/{_segment(doc_id)}/open", {})
+
+    def make_pptx(self, title: str, brief: Optional[str] = None) -> dict[str, Any]:
+        """Start a Computer session that builds a PowerPoint with ``doc_create_pptx``."""
+        return self.computer_start(_document_task("PowerPoint", "doc_create_pptx", title, brief))
+
+    def make_docx(self, title: str, brief: Optional[str] = None) -> dict[str, Any]:
+        """Start a Computer session that builds a Word document with ``doc_create_docx``."""
+        return self.computer_start(_document_task("Word document", "doc_create_docx", title, brief))
+
+    def setup(self) -> dict[str, Any]:
+        """``GET /api/setup``. Each provider's install and sign-in state, plus runtimes and jobs."""
+        return self._object(self.call("GET", "/api/setup"))
+
+    def connect_provider(self, provider_id: str, api_key: Optional[str] = None) -> Any:
+        """Connect a provider in one call.
+
+        An ``api_key`` is saved for a provider that uses one (``openrouter``).
+        Otherwise this installs the CLI when it is missing, or starts its sign-in
+        when it is already installed. A provider that is installed and signed in
+        returns ``{"ok": true, "connected": true}``.
+        """
+        segment = _segment(provider_id)
+        if api_key is not None:
+            return self.call("POST", f"/api/setup/providers/{segment}/key", {"api_key": api_key})
+        setup = self.setup()
+        providers = setup.get("providers")
+        match = None
+        if isinstance(providers, list):
+            for item in providers:
+                if isinstance(item, dict) and item.get("id") == provider_id:
+                    match = item
+                    break
+        installed = bool(match and match.get("installed") is True)
+        signed_in = bool(match and match.get("signed_in") is True)
+        if installed and signed_in:
+            return {"ok": True, "connected": True, "id": provider_id}
+        action = "login" if installed else "install"
+        return self.call("POST", f"/api/setup/providers/{segment}/{action}", {})
 
     def runs(self) -> dict[str, Any]:
         """``GET /api/runs``. The body is ``{"runs": [...], "seq": n}``."""
@@ -285,6 +398,13 @@ class Taskmaster:
         if not isinstance(value, dict):
             raise TaskmasterError(0, "response was not a JSON object")
         return value
+
+
+def _document_task(kind: str, tool: str, title: str, brief: Optional[str]) -> str:
+    task = f"Make a {kind} with {tool}. Title: {title}. Use one cohesive theme on every page."
+    if brief:
+        task = f"{task} {brief}"
+    return task
 
 
 def _segment(run_id: str) -> str:

@@ -7,7 +7,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use serde_json::json;
-use taskmaster_api::{Client, ComputerTask, Error, StartRun};
+use taskmaster_api::{Client, ComputerTask, Error, McpConnect, StartRun};
 
 struct Server {
     url: String,
@@ -63,7 +63,7 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
 
 fn respond(method: &str, path: &str, headers: &[(String, String)], body: &str) -> (u16, String) {
     let authed = header(headers, "authorization") == Some("Bearer tok-1");
-    if path.starts_with("/api/computer") && !authed {
+    if !authed && (path.starts_with("/api/computer") || path.starts_with("/api/mcp") || path.starts_with("/api/setup")) {
         return (401, r#"{"error":"a token is required"}"#.to_string());
     }
     match (method, path) {
@@ -98,6 +98,14 @@ fn respond(method: &str, path: &str, headers: &[(String, String)], body: &str) -
             200,
             r#"{"id":"cs-1","task":"Open Chrome and search for the weather","status":"running","harness":"grok","final_reply":""}"#.to_string(),
         ),
+        ("POST", "/api/computer/sessions") if body.contains("doc_create_pptx") => (
+            200,
+            r#"{"id":"cs-doc","task":"Make a PowerPoint with doc_create_pptx. Title: Q4 plan.","status":"running","final_reply":""}"#.to_string(),
+        ),
+        ("POST", "/api/computer/sessions") if body.contains("doc_create_docx") => (
+            200,
+            r#"{"id":"cs-docx","task":"Make a Word document with doc_create_docx. Title: Notes.","status":"running","final_reply":""}"#.to_string(),
+        ),
         ("GET", "/api/computer/sessions") => (
             200,
             r#"{"sessions":[{"id":"cs-1","task":"Open Chrome and search for the weather","status":"running","step_count":1,"agent_count":1}]}"#.to_string(),
@@ -114,6 +122,26 @@ fn respond(method: &str, path: &str, headers: &[(String, String)], body: &str) -
         ("POST", "/api/computer/act") if body.contains("click_text") && body.contains("Search") => {
             (200, r#"{"ok":true,"result":"clicked Search"}"#.to_string())
         }
+        ("GET", "/api/mcp") => (200, r#"{"servers":[{"name":"linear","command":"npx","enabled":true}]}"#.to_string()),
+        ("POST", "/api/mcp") if body.contains("linear") && body.contains("npx") => {
+            (200, r#"{"server":{"name":"linear","command":"npx","enabled":true}}"#.to_string())
+        }
+        ("POST", "/api/mcp/linear/remove") => (200, r#"{"removed":true}"#.to_string()),
+        ("GET", "/api/computer/docs") => (
+            200,
+            r#"{"docs":[{"id":"doc-1","filename":"Deck.pptx","kind":"pptx","title":"Deck"}]}"#.to_string(),
+        ),
+        ("GET", "/api/computer/docs/doc-1") => (
+            200,
+            r#"{"id":"doc-1","filename":"Deck.pptx","kind":"pptx","title":"Deck"}"#.to_string(),
+        ),
+        ("POST", "/api/computer/files") if body.contains("Deck.pptx") => {
+            (200, r#"{"id":"doc-1","filename":"Deck.pptx","kind":"pptx","title":"Deck"}"#.to_string())
+        }
+        ("POST", "/api/computer/docs/doc-1/open") => (200, r#"{"ok":true,"path":"/tmp/Deck.pptx"}"#.to_string()),
+        ("GET", "/api/setup") => (200, r#"{"providers":[{"id":"grok","installed":true,"signed_in":false}]}"#.to_string()),
+        ("POST", "/api/setup/providers/grok/login") => (202, r#"{"id":"job-1","state":"running","action":"login"}"#.to_string()),
+        ("POST", "/api/setup/providers/openrouter/key") if body.contains("api_key") => (200, r#"{"ok":true,"configured":true}"#.to_string()),
         ("GET", "/api/runs") | ("POST", "/api/runs") | ("GET", "/api/doctor") => (401, r#"{"error":"a token is required"}"#.to_string()),
         _ => (404, r#"{"error":"no such route"}"#.to_string()),
     }
@@ -230,6 +258,31 @@ fn talks_to_the_daemon_surface() {
     let acted = tm.computer_act("click_text", &[("text", json!("Search"))]).unwrap();
     assert!(acted.ok);
     assert_eq!(acted.result, "clicked Search");
+
+    assert!(tm.builtin_mcp_url().ends_with("/mcp"));
+    let servers = tm.mcp_servers().unwrap();
+    assert_eq!(servers[0].name, "linear");
+    assert!(servers[0].enabled);
+    let mut linear = McpConnect::new("linear", "npx");
+    linear.args = vec!["-y".into(), "mcp-remote".into()];
+    let saved = tm.connect_mcp(&linear).unwrap();
+    assert_eq!(saved.command, "npx");
+    assert_eq!(tm.disconnect_mcp("linear").unwrap()["removed"], true);
+    let docs = tm.docs().unwrap();
+    assert_eq!(docs[0].id, "doc-1");
+    assert_eq!(docs[0].kind, "pptx");
+    assert_eq!(tm.doc("doc-1").unwrap().filename, "Deck.pptx");
+    assert_eq!(tm.upload_doc("Deck.pptx", "QQ==").unwrap().id, "doc-1");
+    assert_eq!(tm.open_doc("doc-1").unwrap()["ok"], true);
+    let deck = tm.make_pptx("Q4 plan", Some("Three slides: goal, plan, ask")).unwrap();
+    assert_eq!(deck.id, "cs-doc");
+    assert!(deck.task.contains("doc_create_pptx"), "{}", deck.task);
+    let notes = tm.make_docx("Notes", None).unwrap();
+    assert_eq!(notes.id, "cs-docx");
+    let job = tm.connect_provider("grok", None).unwrap();
+    assert_eq!(job["id"], "job-1");
+    assert_eq!(job["action"], "login");
+    assert_eq!(tm.connect_provider("openrouter", Some("sk-test")).unwrap()["configured"], true);
 
     tm.clear_token();
     match tm.runs().unwrap_err() {

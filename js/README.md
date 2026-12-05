@@ -23,6 +23,21 @@ const acted = await tm.computerAct("click_text", { text: "Search" });
 console.log(acted.result);
 ```
 
+Connect a provider, save an MCP server, or start a deck. `builtinMcpUrl()` is the daemon's own `/mcp`, which already has Computer and the document tools.
+
+```js
+await tm.connectProvider("grok");
+await tm.connectProvider("openrouter", "sk-...");
+await tm.connectMcp({
+  name: "linear",
+  command: "npx",
+  args: ["-y", "mcp-remote"],
+  secret_env: { LINEAR_API_KEY: "..." },
+});
+const deck = await tm.makePptx("Q4 plan", "Three slides: goal, plan, ask");
+console.log(await tm.docs());
+```
+
 Requires Node 18 or newer. Coding-run methods (`start`, `approve`, `events`) remain. `call(method, path, body)` sends any other route.
 
 The same client is published for Rust (`cargo add taskmaster-api`) and Python (`pip install taskmaster-api`).

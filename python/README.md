@@ -23,6 +23,16 @@ acted = tm.computer_act("open_url", url="https://example.com", capture_after=Tru
 print(acted["result"])
 ```
 
+Connect a provider, save an MCP server, or start a deck. `builtin_mcp_url()` is the daemon's own `/mcp`, which already has Computer and the document tools.
+
+```python
+tm.connect_provider("grok")
+tm.connect_provider("openrouter", api_key="sk-...")
+tm.connect_mcp("linear", "npx", args=["-y", "mcp-remote"], secret_env={"LINEAR_API_KEY": "..."})
+session = tm.make_pptx("Q4 plan", "Three slides: goal, plan, ask")
+print(tm.docs())
+```
+
 The standard library is the only dependency. Coding-run methods (`start`, `approve`, `events`) remain. `call(method, path, body)` sends any other route.
 
 The same client is published for Rust (`cargo add taskmaster-api`) and JavaScript (`npm install taskmaster-api`).

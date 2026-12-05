@@ -32,7 +32,13 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send(401, {"error": "that code was refused"})
             return
-        if not authed and (path.startswith("/api/runs") or path == "/api/doctor" or path.startswith("/api/computer")):
+        if not authed and (
+            path.startswith("/api/runs")
+            or path == "/api/doctor"
+            or path.startswith("/api/computer")
+            or path.startswith("/api/mcp")
+            or path.startswith("/api/setup")
+        ):
             self._send(401, {"error": "a token is required"})
             return
         if method == "GET" and path == "/api/runs":
@@ -62,6 +68,12 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and path == "/api/computer/sessions" and "weather" in body:
             self._send(200, {"id": "cs-1", "task": "Open Chrome and search for the weather", "status": "running", "harness": "grok", "final_reply": ""})
             return
+        if method == "POST" and path == "/api/computer/sessions" and "doc_create_pptx" in body:
+            self._send(200, {"id": "cs-doc", "task": "Make a PowerPoint with doc_create_pptx. Title: Q4 plan.", "status": "running", "final_reply": ""})
+            return
+        if method == "POST" and path == "/api/computer/sessions" and "doc_create_docx" in body:
+            self._send(200, {"id": "cs-docx", "task": "Make a Word document with doc_create_docx. Title: Notes.", "status": "running", "final_reply": ""})
+            return
         if method == "GET" and path == "/api/computer/sessions":
             self._send(200, {"sessions": [{"id": "cs-1", "task": "Open Chrome and search for the weather", "status": "running", "step_count": 1, "agent_count": 1}]})
             return
@@ -76,6 +88,36 @@ class Handler(BaseHTTPRequestHandler):
             return
         if method == "POST" and path == "/api/computer/act" and "click_text" in body and "Search" in body:
             self._send(200, {"ok": True, "result": "clicked Search"})
+            return
+        if method == "GET" and path == "/api/mcp":
+            self._send(200, {"servers": [{"name": "linear", "command": "npx", "enabled": True}]})
+            return
+        if method == "POST" and path == "/api/mcp" and "linear" in body and "npx" in body:
+            self._send(200, {"server": {"name": "linear", "command": "npx", "enabled": True}})
+            return
+        if method == "POST" and path == "/api/mcp/linear/remove":
+            self._send(200, {"removed": True})
+            return
+        if method == "GET" and path == "/api/computer/docs":
+            self._send(200, {"docs": [{"id": "doc-1", "filename": "Deck.pptx", "kind": "pptx", "title": "Deck"}]})
+            return
+        if method == "GET" and path == "/api/computer/docs/doc-1":
+            self._send(200, {"id": "doc-1", "filename": "Deck.pptx", "kind": "pptx", "title": "Deck"})
+            return
+        if method == "POST" and path == "/api/computer/files" and "Deck.pptx" in body:
+            self._send(200, {"id": "doc-1", "filename": "Deck.pptx", "kind": "pptx", "title": "Deck"})
+            return
+        if method == "POST" and path == "/api/computer/docs/doc-1/open":
+            self._send(200, {"ok": True, "path": "/tmp/Deck.pptx"})
+            return
+        if method == "GET" and path == "/api/setup":
+            self._send(200, {"providers": [{"id": "grok", "installed": True, "signed_in": False}]})
+            return
+        if method == "POST" and path == "/api/setup/providers/grok/login":
+            self._send(202, {"id": "job-1", "state": "running", "action": "login"})
+            return
+        if method == "POST" and path == "/api/setup/providers/openrouter/key" and "api_key" in body:
+            self._send(200, {"ok": True, "configured": True})
             return
         self._send(404, {"error": "no such route"})
 
@@ -139,6 +181,28 @@ class ClientTest(unittest.TestCase):
             acted = tm.computer_act("click_text", text="Search")
             self.assertTrue(acted["ok"])
             self.assertEqual(acted["result"], "clicked Search")
+
+            self.assertTrue(tm.builtin_mcp_url().endswith("/mcp"))
+            servers = tm.mcp_servers()
+            self.assertEqual(servers[0]["name"], "linear")
+            self.assertTrue(servers[0]["enabled"])
+            saved = tm.connect_mcp("linear", "npx", args=["-y", "mcp-remote"])
+            self.assertEqual(saved["command"], "npx")
+            self.assertEqual(tm.disconnect_mcp("linear"), {"removed": True})
+            docs = tm.docs()
+            self.assertEqual(docs[0]["id"], "doc-1")
+            self.assertEqual(docs[0]["kind"], "pptx")
+            self.assertEqual(tm.doc("doc-1")["filename"], "Deck.pptx")
+            self.assertEqual(tm.upload_doc("Deck.pptx", "QQ==")["id"], "doc-1")
+            self.assertEqual(tm.open_doc("doc-1"), {"ok": True, "path": "/tmp/Deck.pptx"})
+            deck = tm.make_pptx("Q4 plan", "Three slides: goal, plan, ask")
+            self.assertEqual(deck["id"], "cs-doc")
+            self.assertIn("doc_create_pptx", deck["task"])
+            self.assertEqual(tm.make_docx("Notes")["id"], "cs-docx")
+            job = tm.connect_provider("grok")
+            self.assertEqual(job["id"], "job-1")
+            self.assertEqual(job["action"], "login")
+            self.assertTrue(tm.connect_provider("openrouter", api_key="sk-test")["configured"])
 
             tm.clear_token()
             with self.assertRaises(TaskmasterError) as missing:

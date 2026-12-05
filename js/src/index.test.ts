@@ -29,7 +29,14 @@ async function withDaemon(run: (baseUrl: string) => Promise<void>): Promise<void
       send(res, body.includes('"good"') ? 200 : 401, body.includes('"good"') ? { token: "tok-1" } : { error: "that code was refused" });
       return;
     }
-    if (!authed && (url.startsWith("/api/runs") || url === "/api/doctor" || url.startsWith("/api/computer"))) {
+    if (
+      !authed &&
+      (url.startsWith("/api/runs") ||
+        url === "/api/doctor" ||
+        url.startsWith("/api/computer") ||
+        url.startsWith("/api/mcp") ||
+        url.startsWith("/api/setup"))
+    ) {
       send(res, 401, { error: "a token is required" });
       return;
     }
@@ -69,6 +76,14 @@ async function withDaemon(run: (baseUrl: string) => Promise<void>): Promise<void
       send(res, 200, { id: "cs-1", task: "Open Chrome and search for the weather", status: "running", harness: "grok", final_reply: "" });
       return;
     }
+    if (req.method === "POST" && url === "/api/computer/sessions" && body.includes("doc_create_pptx")) {
+      send(res, 200, { id: "cs-doc", task: "Make a PowerPoint with doc_create_pptx. Title: Q4 plan.", status: "running", final_reply: "" });
+      return;
+    }
+    if (req.method === "POST" && url === "/api/computer/sessions" && body.includes("doc_create_docx")) {
+      send(res, 200, { id: "cs-docx", task: "Make a Word document with doc_create_docx. Title: Notes.", status: "running", final_reply: "" });
+      return;
+    }
     if (req.method === "GET" && url === "/api/computer/sessions") {
       send(res, 200, { sessions: [{ id: "cs-1", task: "Open Chrome and search for the weather", status: "running", step_count: 1, agent_count: 1 }] });
       return;
@@ -87,6 +102,46 @@ async function withDaemon(run: (baseUrl: string) => Promise<void>): Promise<void
     }
     if (req.method === "POST" && url === "/api/computer/act" && body.includes("click_text") && body.includes("Search")) {
       send(res, 200, { ok: true, result: "clicked Search" });
+      return;
+    }
+    if (req.method === "GET" && url === "/api/mcp") {
+      send(res, 200, { servers: [{ name: "linear", command: "npx", enabled: true }] });
+      return;
+    }
+    if (req.method === "POST" && url === "/api/mcp" && body.includes("linear") && body.includes("npx")) {
+      send(res, 200, { server: { name: "linear", command: "npx", enabled: true } });
+      return;
+    }
+    if (req.method === "POST" && url === "/api/mcp/linear/remove") {
+      send(res, 200, { removed: true });
+      return;
+    }
+    if (req.method === "GET" && url === "/api/computer/docs") {
+      send(res, 200, { docs: [{ id: "doc-1", filename: "Deck.pptx", kind: "pptx", title: "Deck" }] });
+      return;
+    }
+    if (req.method === "GET" && url === "/api/computer/docs/doc-1") {
+      send(res, 200, { id: "doc-1", filename: "Deck.pptx", kind: "pptx", title: "Deck" });
+      return;
+    }
+    if (req.method === "POST" && url === "/api/computer/files" && body.includes("Deck.pptx")) {
+      send(res, 200, { id: "doc-1", filename: "Deck.pptx", kind: "pptx", title: "Deck" });
+      return;
+    }
+    if (req.method === "POST" && url === "/api/computer/docs/doc-1/open") {
+      send(res, 200, { ok: true, path: "/tmp/Deck.pptx" });
+      return;
+    }
+    if (req.method === "GET" && url === "/api/setup") {
+      send(res, 200, { providers: [{ id: "grok", installed: true, signed_in: false }] });
+      return;
+    }
+    if (req.method === "POST" && url === "/api/setup/providers/grok/login") {
+      send(res, 202, { id: "job-1", state: "running", action: "login" });
+      return;
+    }
+    if (req.method === "POST" && url === "/api/setup/providers/openrouter/key" && body.includes("api_key")) {
+      send(res, 200, { ok: true, configured: true });
       return;
     }
     send(res, 404, { error: "no such route" });
@@ -151,6 +206,28 @@ test("talks to the daemon surface", async () => {
     const acted = await tm.computerAct("click_text", { text: "Search" });
     assert.equal(acted.ok, true);
     assert.equal(acted.result, "clicked Search");
+
+    assert.equal(tm.builtinMcpUrl(), `${baseUrl}/mcp`);
+    const servers = await tm.mcpServers();
+    assert.equal(servers[0].name, "linear");
+    assert.equal(servers[0].enabled, true);
+    const saved = await tm.connectMcp({ name: "linear", command: "npx", args: ["-y", "mcp-remote"] });
+    assert.equal(saved.command, "npx");
+    assert.deepEqual(await tm.disconnectMcp("linear"), { removed: true });
+    const docs = await tm.docs();
+    assert.equal(docs[0].id, "doc-1");
+    assert.equal(docs[0].kind, "pptx");
+    assert.equal((await tm.doc("doc-1")).filename, "Deck.pptx");
+    assert.equal((await tm.uploadDoc("Deck.pptx", "QQ==")).id, "doc-1");
+    assert.deepEqual(await tm.openDoc("doc-1"), { ok: true, path: "/tmp/Deck.pptx" });
+    const deck = await tm.makePptx("Q4 plan", "Three slides: goal, plan, ask");
+    assert.equal(deck.id, "cs-doc");
+    assert.match(deck.task, /doc_create_pptx/);
+    assert.equal((await tm.makeDocx("Notes")).id, "cs-docx");
+    const job = (await tm.connectProvider("grok")) as { id: string; action: string };
+    assert.equal(job.id, "job-1");
+    assert.equal(job.action, "login");
+    assert.deepEqual(await tm.connectProvider("openrouter", "sk-test"), { ok: true, configured: true });
 
     tm.clearToken();
     await assert.rejects(tm.runs(), (err: unknown) => {
