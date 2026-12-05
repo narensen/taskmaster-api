@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import test from "node:test";
 
-import { Taskmaster, TaskmasterError } from "./index.ts";
+import { PROVIDERS, Taskmaster, TaskmasterError } from "./index.ts";
 
 async function readBody(req: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
@@ -133,14 +133,45 @@ async function withDaemon(run: (baseUrl: string) => Promise<void>): Promise<void
       return;
     }
     if (req.method === "GET" && url === "/api/setup") {
-      send(res, 200, { providers: [{ id: "grok", installed: true, signed_in: false }] });
+      send(res, 200, {
+        providers: [
+          { id: "claude", installed: false, signed_in: false },
+          { id: "agy", installed: true, signed_in: true },
+          { id: "grok", installed: true, signed_in: false },
+          { id: "codex", installed: true, signed_in: false },
+          { id: "opencode", installed: false, signed_in: false },
+          { id: "openrouter", installed: true, signed_in: false, version: "api" },
+          { id: "customcli", installed: false, signed_in: false },
+          { id: "futureapi", installed: true, signed_in: false, version: "api" },
+        ],
+      });
+      return;
+    }
+    if (req.method === "POST" && url === "/api/setup/providers/claude/install") {
+      send(res, 202, { id: "job-claude", state: "running", action: "install" });
+      return;
+    }
+    if (req.method === "POST" && url === "/api/setup/providers/opencode/install") {
+      send(res, 202, { id: "job-opencode", state: "running", action: "install" });
+      return;
+    }
+    if (req.method === "POST" && url === "/api/setup/providers/customcli/install") {
+      send(res, 202, { id: "job-custom", state: "running", action: "install" });
       return;
     }
     if (req.method === "POST" && url === "/api/setup/providers/grok/login") {
       send(res, 202, { id: "job-1", state: "running", action: "login" });
       return;
     }
+    if (req.method === "POST" && url === "/api/setup/providers/codex/login") {
+      send(res, 202, { id: "job-codex", state: "running", action: "login" });
+      return;
+    }
     if (req.method === "POST" && url === "/api/setup/providers/openrouter/key" && body.includes("api_key")) {
+      send(res, 200, { ok: true, configured: true });
+      return;
+    }
+    if (req.method === "POST" && url === "/api/setup/providers/futureapi/key" && body.includes("api_key")) {
       send(res, 200, { ok: true, configured: true });
       return;
     }
@@ -224,10 +255,19 @@ test("talks to the daemon surface", async () => {
     assert.equal(deck.id, "cs-doc");
     assert.match(deck.task, /doc_create_pptx/);
     assert.equal((await tm.makeDocx("Notes")).id, "cs-docx");
+    assert.deepEqual(PROVIDERS, ["claude", "agy", "grok", "codex", "opencode", "openrouter"]);
     const job = (await tm.connectProvider("grok")) as { id: string; action: string };
     assert.equal(job.id, "job-1");
     assert.equal(job.action, "login");
+    assert.equal(((await tm.connectProvider("claude")) as { action: string }).action, "install");
+    assert.equal(((await tm.connectProvider("opencode")) as { action: string }).action, "install");
+    assert.equal(((await tm.connectProvider("codex")) as { action: string }).action, "login");
+    assert.deepEqual(await tm.connectProvider("agy"), { ok: true, connected: true, id: "agy" });
+    assert.equal(((await tm.connectProvider("customcli")) as { action: string }).action, "install");
     assert.deepEqual(await tm.connectProvider("openrouter", "sk-test"), { ok: true, configured: true });
+    assert.deepEqual(await tm.connectProvider("futureapi", "sk-test"), { ok: true, configured: true });
+    await assert.rejects(tm.connectProvider("grok", "sk-test"), /CLI/);
+    await assert.rejects(tm.connectProvider("openrouter"), /API key/);
 
     tm.clearToken();
     await assert.rejects(tm.runs(), (err: unknown) => {

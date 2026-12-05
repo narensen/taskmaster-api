@@ -12,7 +12,19 @@ import urllib.request
 from typing import Any, Mapping, Optional
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8737"
-VERSION = "0.3.0"
+VERSION = "0.3.1"
+
+# Provider ids Taskmaster installs and signs in, in the app's order.
+# The five CLIs install and sign in. OpenRouter connects with an API key.
+PROVIDERS = ("claude", "agy", "grok", "codex", "opencode", "openrouter")
+PROVIDER_INFO = (
+    {"id": "claude", "name": "Claude Code", "api_key": False},
+    {"id": "agy", "name": "Antigravity", "api_key": False},
+    {"id": "grok", "name": "Grok Build", "api_key": False},
+    {"id": "codex", "name": "Codex", "api_key": False},
+    {"id": "opencode", "name": "OpenCode", "api_key": False},
+    {"id": "openrouter", "name": "OpenRouter", "api_key": True},
+)
 
 
 class TaskmasterError(Exception):
@@ -231,27 +243,30 @@ class Taskmaster:
         return self._object(self.call("GET", "/api/setup"))
 
     def connect_provider(self, provider_id: str, api_key: Optional[str] = None) -> Any:
-        """Connect a provider in one call.
+        """Connect any Taskmaster provider in one call.
 
-        An ``api_key`` is saved for a provider that uses one (``openrouter``).
-        Otherwise this installs the CLI when it is missing, or starts its sign-in
-        when it is already installed. A provider that is installed and signed in
-        returns ``{"ok": true, "connected": true}``.
+        The ids are ``PROVIDERS``: ``claude``, ``agy``, ``grok``, ``codex``,
+        ``opencode``, and ``openrouter``. Any other id the daemon knows is
+        accepted the same way.
+
+        A CLI is installed when it is missing, or signed in when it is already
+        installed. One that is installed and signed in returns
+        ``{"ok": true, "connected": true}``. ``openrouter``, and any provider
+        whose setup row has ``version`` ``api``, saves ``api_key`` instead.
         """
         segment = _segment(provider_id)
-        if api_key is not None:
-            return self.call("POST", f"/api/setup/providers/{segment}/key", {"api_key": api_key})
         setup = self.setup()
-        providers = setup.get("providers")
-        match = None
-        if isinstance(providers, list):
-            for item in providers:
-                if isinstance(item, dict) and item.get("id") == provider_id:
-                    match = item
-                    break
+        match = _setup_provider(setup, provider_id)
+        if _provider_uses_api_key(provider_id, match):
+            if api_key is not None:
+                return self.call("POST", f"/api/setup/providers/{segment}/key", {"api_key": api_key})
+            if match is not None and match.get("signed_in") is True:
+                return {"ok": True, "connected": True, "id": provider_id}
+            raise TaskmasterError(0, f"{provider_id} connects with an API key. Pass the key to connect_provider.")
+        if api_key is not None:
+            raise TaskmasterError(0, f"{provider_id} signs in through its own CLI. Omit the API key to install or sign in.")
         installed = bool(match and match.get("installed") is True)
-        signed_in = bool(match and match.get("signed_in") is True)
-        if installed and signed_in:
+        if installed and match is not None and match.get("signed_in") is True:
             return {"ok": True, "connected": True, "id": provider_id}
         action = "login" if installed else "install"
         return self.call("POST", f"/api/setup/providers/{segment}/{action}", {})
@@ -398,6 +413,23 @@ class Taskmaster:
         if not isinstance(value, dict):
             raise TaskmasterError(0, "response was not a JSON object")
         return value
+
+
+def _setup_provider(setup: Mapping[str, Any], provider_id: str) -> Optional[dict[str, Any]]:
+    providers = setup.get("providers")
+    if not isinstance(providers, list):
+        return None
+    for item in providers:
+        if isinstance(item, dict) and item.get("id") == provider_id:
+            return item
+    return None
+
+
+def _provider_uses_api_key(provider_id: str, provider: Optional[Mapping[str, Any]]) -> bool:
+    for info in PROVIDER_INFO:
+        if info["id"] == provider_id:
+            return bool(info["api_key"])
+    return provider is not None and provider.get("version") == "api"
 
 
 def _document_task(kind: str, tool: str, title: str, brief: Optional[str]) -> str:

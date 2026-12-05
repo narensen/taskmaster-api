@@ -27,7 +27,9 @@ println!("{}", acted.result);
 Connect a provider, save an MCP server, or start a deck. `builtin_mcp_url` is the daemon's own `/mcp`, which already has Computer and the document tools.
 
 ```rust
-tm.connect_provider("grok", None)?;
+for provider in ["claude", "agy", "grok", "codex", "opencode"] {
+    tm.connect_provider(provider, None)?;
+}
 tm.connect_provider("openrouter", Some("sk-..."))?;
 let mut linear = taskmaster_api::McpConnect::new("linear", "npx");
 linear.args = vec!["-y".into(), "mcp-remote".into()];

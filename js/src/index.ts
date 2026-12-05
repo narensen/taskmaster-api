@@ -9,7 +9,30 @@
 export const DEFAULT_BASE_URL = "http://127.0.0.1:8737";
 
 /** Package version. Independent of the Taskmaster app version. */
-export const VERSION = "0.3.0";
+export const VERSION = "0.3.1";
+
+/** Provider ids Taskmaster installs and signs in, in the app's order. */
+export const PROVIDERS = ["claude", "agy", "grok", "codex", "opencode", "openrouter"] as const;
+
+/** One id from {@link PROVIDERS}. */
+export type ProviderId = (typeof PROVIDERS)[number];
+
+/** How one provider connects. `apiKey` is true for OpenRouter and any future API provider. */
+export interface ProviderInfo {
+  id: string;
+  name: string;
+  apiKey: boolean;
+}
+
+/** The same providers as {@link PROVIDERS}, with display names and how each connects. */
+export const PROVIDER_INFO: readonly ProviderInfo[] = [
+  { id: "claude", name: "Claude Code", apiKey: false },
+  { id: "agy", name: "Antigravity", apiKey: false },
+  { id: "grok", name: "Grok Build", apiKey: false },
+  { id: "codex", name: "Codex", apiKey: false },
+  { id: "opencode", name: "OpenCode", apiKey: false },
+  { id: "openrouter", name: "OpenRouter", apiKey: true },
+];
 
 /** The daemon refused the request, or the response was not usable JSON. `status` is `0` when no HTTP response arrived. */
 export class TaskmasterError extends Error {
@@ -416,23 +439,31 @@ export class Taskmaster {
   }
 
   /**
-   * Connect a provider in one call.
-   * An API key is saved for a provider that uses one (`openrouter`). Otherwise this installs
-   * the CLI when it is missing, or starts its sign-in when it is already installed.
-   * A provider that is installed and signed in returns `{ok:true, connected:true}`.
+   * Connect any Taskmaster provider in one call.
+   * The ids are {@link PROVIDERS}: `claude`, `agy`, `grok`, `codex`, `opencode`, and `openrouter`.
+   * Any other id the daemon knows is accepted the same way.
+   * A CLI is installed when it is missing, or signed in when it is already installed.
+   * One that is installed and signed in returns `{ok:true, connected:true}`.
+   * `openrouter`, and any provider whose setup row has `version: "api"`, saves `apiKey` instead.
    */
   async connectProvider(id: string, apiKey?: string): Promise<unknown> {
     const encoded = encodeURIComponent(id);
-    if (apiKey !== undefined) {
-      return this.call("POST", `/api/setup/providers/${encoded}/key`, { api_key: apiKey });
-    }
     const setup = (await this.setup()) as {
-      providers?: Array<{ id?: string; installed?: boolean; signed_in?: boolean | null }>;
+      providers?: Array<{ id?: string; installed?: boolean; signed_in?: boolean | null; version?: string }>;
     };
     const provider = setup.providers?.find((item) => item.id === id);
+    if (providerUsesApiKey(id, provider?.version)) {
+      if (apiKey !== undefined) {
+        return this.call("POST", `/api/setup/providers/${encoded}/key`, { api_key: apiKey });
+      }
+      if (provider?.signed_in === true) return { ok: true, connected: true, id };
+      throw new TaskmasterError(0, `${id} connects with an API key. Pass the key to connectProvider.`);
+    }
+    if (apiKey !== undefined) {
+      throw new TaskmasterError(0, `${id} signs in through its own CLI. Omit the API key to install or sign in.`);
+    }
     const installed = provider?.installed === true;
-    const signedIn = provider?.signed_in === true;
-    if (installed && signedIn) return { ok: true, connected: true, id };
+    if (installed && provider?.signed_in === true) return { ok: true, connected: true, id };
     const action = installed ? "login" : "install";
     return this.call("POST", `/api/setup/providers/${encoded}/${action}`, {});
   }
@@ -552,6 +583,12 @@ export class Taskmaster {
     }
     return parsed;
   }
+}
+
+function providerUsesApiKey(id: string, version?: string): boolean {
+  const known = PROVIDER_INFO.find((info) => info.id === id);
+  if (known) return known.apiKey;
+  return version === "api";
 }
 
 function documentTask(kind: string, tool: string, title: string, brief?: string): string {

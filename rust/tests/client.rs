@@ -139,9 +139,17 @@ fn respond(method: &str, path: &str, headers: &[(String, String)], body: &str) -
             (200, r#"{"id":"doc-1","filename":"Deck.pptx","kind":"pptx","title":"Deck"}"#.to_string())
         }
         ("POST", "/api/computer/docs/doc-1/open") => (200, r#"{"ok":true,"path":"/tmp/Deck.pptx"}"#.to_string()),
-        ("GET", "/api/setup") => (200, r#"{"providers":[{"id":"grok","installed":true,"signed_in":false}]}"#.to_string()),
+        ("GET", "/api/setup") => (
+            200,
+            r#"{"providers":[{"id":"claude","installed":false,"signed_in":false},{"id":"agy","installed":true,"signed_in":true},{"id":"grok","installed":true,"signed_in":false},{"id":"codex","installed":true,"signed_in":false},{"id":"opencode","installed":false,"signed_in":false},{"id":"openrouter","installed":true,"signed_in":false,"version":"api"},{"id":"customcli","installed":false,"signed_in":false},{"id":"futureapi","installed":true,"signed_in":false,"version":"api"}]}"#.to_string(),
+        ),
+        ("POST", "/api/setup/providers/claude/install") => (202, r#"{"id":"job-claude","state":"running","action":"install"}"#.to_string()),
+        ("POST", "/api/setup/providers/opencode/install") => (202, r#"{"id":"job-opencode","state":"running","action":"install"}"#.to_string()),
+        ("POST", "/api/setup/providers/customcli/install") => (202, r#"{"id":"job-custom","state":"running","action":"install"}"#.to_string()),
         ("POST", "/api/setup/providers/grok/login") => (202, r#"{"id":"job-1","state":"running","action":"login"}"#.to_string()),
+        ("POST", "/api/setup/providers/codex/login") => (202, r#"{"id":"job-codex","state":"running","action":"login"}"#.to_string()),
         ("POST", "/api/setup/providers/openrouter/key") if body.contains("api_key") => (200, r#"{"ok":true,"configured":true}"#.to_string()),
+        ("POST", "/api/setup/providers/futureapi/key") if body.contains("api_key") => (200, r#"{"ok":true,"configured":true}"#.to_string()),
         ("GET", "/api/runs") | ("POST", "/api/runs") | ("GET", "/api/doctor") => (401, r#"{"error":"a token is required"}"#.to_string()),
         _ => (404, r#"{"error":"no such route"}"#.to_string()),
     }
@@ -282,7 +290,21 @@ fn talks_to_the_daemon_surface() {
     let job = tm.connect_provider("grok", None).unwrap();
     assert_eq!(job["id"], "job-1");
     assert_eq!(job["action"], "login");
+    assert_eq!(tm.connect_provider("claude", None).unwrap()["action"], "install");
+    assert_eq!(tm.connect_provider("opencode", None).unwrap()["action"], "install");
+    assert_eq!(tm.connect_provider("codex", None).unwrap()["action"], "login");
+    assert_eq!(tm.connect_provider("agy", None).unwrap()["connected"], true);
+    assert_eq!(tm.connect_provider("customcli", None).unwrap()["action"], "install");
     assert_eq!(tm.connect_provider("openrouter", Some("sk-test")).unwrap()["configured"], true);
+    assert_eq!(tm.connect_provider("futureapi", Some("sk-test")).unwrap()["configured"], true);
+    match tm.connect_provider("grok", Some("sk-test")).unwrap_err() {
+        Error::Transport(message) => assert!(message.contains("CLI"), "{message}"),
+        other => panic!("expected transport error, got {other}"),
+    }
+    match tm.connect_provider("openrouter", None).unwrap_err() {
+        Error::Transport(message) => assert!(message.contains("API key"), "{message}"),
+        other => panic!("expected transport error, got {other}"),
+    }
 
     tm.clear_token();
     match tm.runs().unwrap_err() {

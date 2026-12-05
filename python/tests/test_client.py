@@ -5,7 +5,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from taskmaster_api import Taskmaster, TaskmasterError
+from taskmaster_api import PROVIDERS, Taskmaster, TaskmasterError
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -111,12 +111,41 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"ok": True, "path": "/tmp/Deck.pptx"})
             return
         if method == "GET" and path == "/api/setup":
-            self._send(200, {"providers": [{"id": "grok", "installed": True, "signed_in": False}]})
+            self._send(
+                200,
+                {
+                    "providers": [
+                        {"id": "claude", "installed": False, "signed_in": False},
+                        {"id": "agy", "installed": True, "signed_in": True},
+                        {"id": "grok", "installed": True, "signed_in": False},
+                        {"id": "codex", "installed": True, "signed_in": False},
+                        {"id": "opencode", "installed": False, "signed_in": False},
+                        {"id": "openrouter", "installed": True, "signed_in": False, "version": "api"},
+                        {"id": "customcli", "installed": False, "signed_in": False},
+                        {"id": "futureapi", "installed": True, "signed_in": False, "version": "api"},
+                    ]
+                },
+            )
+            return
+        if method == "POST" and path == "/api/setup/providers/claude/install":
+            self._send(202, {"id": "job-claude", "state": "running", "action": "install"})
+            return
+        if method == "POST" and path == "/api/setup/providers/opencode/install":
+            self._send(202, {"id": "job-opencode", "state": "running", "action": "install"})
+            return
+        if method == "POST" and path == "/api/setup/providers/customcli/install":
+            self._send(202, {"id": "job-custom", "state": "running", "action": "install"})
             return
         if method == "POST" and path == "/api/setup/providers/grok/login":
             self._send(202, {"id": "job-1", "state": "running", "action": "login"})
             return
+        if method == "POST" and path == "/api/setup/providers/codex/login":
+            self._send(202, {"id": "job-codex", "state": "running", "action": "login"})
+            return
         if method == "POST" and path == "/api/setup/providers/openrouter/key" and "api_key" in body:
+            self._send(200, {"ok": True, "configured": True})
+            return
+        if method == "POST" and path == "/api/setup/providers/futureapi/key" and "api_key" in body:
             self._send(200, {"ok": True, "configured": True})
             return
         self._send(404, {"error": "no such route"})
@@ -199,10 +228,23 @@ class ClientTest(unittest.TestCase):
             self.assertEqual(deck["id"], "cs-doc")
             self.assertIn("doc_create_pptx", deck["task"])
             self.assertEqual(tm.make_docx("Notes")["id"], "cs-docx")
+            self.assertEqual(PROVIDERS, ("claude", "agy", "grok", "codex", "opencode", "openrouter"))
             job = tm.connect_provider("grok")
             self.assertEqual(job["id"], "job-1")
             self.assertEqual(job["action"], "login")
+            self.assertEqual(tm.connect_provider("claude")["action"], "install")
+            self.assertEqual(tm.connect_provider("opencode")["action"], "install")
+            self.assertEqual(tm.connect_provider("codex")["action"], "login")
+            self.assertEqual(tm.connect_provider("agy"), {"ok": True, "connected": True, "id": "agy"})
+            self.assertEqual(tm.connect_provider("customcli")["action"], "install")
             self.assertTrue(tm.connect_provider("openrouter", api_key="sk-test")["configured"])
+            self.assertTrue(tm.connect_provider("futureapi", api_key="sk-test")["configured"])
+            with self.assertRaises(TaskmasterError) as cli_key:
+                tm.connect_provider("grok", api_key="sk-test")
+            self.assertIn("CLI", cli_key.exception.message)
+            with self.assertRaises(TaskmasterError) as needs_key:
+                tm.connect_provider("openrouter")
+            self.assertIn("API key", needs_key.exception.message)
 
             tm.clear_token()
             with self.assertRaises(TaskmasterError) as missing:

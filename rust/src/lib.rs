@@ -24,7 +24,8 @@
 //! [`Client::connect_mcp`] saves a user MCP server. [`Client::builtin_mcp_url`]
 //! is the daemon's own `/mcp`, which already has Computer and the document tools.
 //! [`Client::make_pptx`] and [`Client::make_docx`] start a session that builds the file.
-//! [`Client::connect_provider`] installs a CLI, starts its sign-in, or saves an API key.
+//! [`Client::connect_provider`] connects any of `claude`, `agy`, `grok`, `codex`,
+//! `opencode`, and `openrouter`: a CLI is installed or signed in, and OpenRouter takes an API key.
 //! Coding runs stay available. [`Client::call`] sends any other `/api` route.
 
 #![forbid(unsafe_code)]
@@ -42,6 +43,33 @@ pub const DEFAULT_BASE_URL: &str = "http://127.0.0.1:8737";
 
 /// Crate version. Independent of the Taskmaster app version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Provider ids Taskmaster installs and signs in, in the app's order.
+///
+/// `claude`, `agy`, `grok`, `codex`, and `opencode` are CLIs.
+/// `openrouter` connects with an API key.
+pub const PROVIDERS: &[&str] = &["claude", "agy", "grok", "codex", "opencode", "openrouter"];
+
+/// How one provider connects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderInfo {
+    /// Id sent to `/api/setup/providers/{id}`.
+    pub id: &'static str,
+    /// Name shown in the app.
+    pub name: &'static str,
+    /// `true` when the connection is an API key rather than a CLI install and login.
+    pub api_key: bool,
+}
+
+/// The same providers as [`PROVIDERS`], with display names and how each connects.
+pub const PROVIDER_INFO: &[ProviderInfo] = &[
+    ProviderInfo { id: "claude", name: "Claude Code", api_key: false },
+    ProviderInfo { id: "agy", name: "Antigravity", api_key: false },
+    ProviderInfo { id: "grok", name: "Grok Build", api_key: false },
+    ProviderInfo { id: "codex", name: "Codex", api_key: false },
+    ProviderInfo { id: "opencode", name: "OpenCode", api_key: false },
+    ProviderInfo { id: "openrouter", name: "OpenRouter", api_key: true },
+];
 
 /// A failure talking to the daemon, or a daemon error body.
 #[derive(Debug)]
@@ -785,26 +813,34 @@ impl Client {
         self.call("GET", "/api/setup", None)
     }
 
-    /// Connect a provider in one call.
+    /// Connect any Taskmaster provider in one call.
     ///
-    /// An `api_key` is saved for a provider that uses one (`openrouter`). Otherwise
-    /// this installs the CLI when it is missing, or starts its sign-in when it is
-    /// already installed. A provider that is installed and signed in returns
-    /// `{"ok":true,"connected":true}`.
+    /// The ids are [`PROVIDERS`]: `claude`, `agy`, `grok`, `codex`, `opencode`, and
+    /// `openrouter`. Any other id the daemon knows is accepted the same way.
+    ///
+    /// A CLI provider is installed when it is missing, or signed in when it is
+    /// already installed. One that is installed and signed in returns
+    /// `{"ok":true,"connected":true}`. `openrouter`, and any provider whose setup
+    /// row has `version: "api"`, saves `api_key` instead of running a CLI.
     pub fn connect_provider(&self, id: &str, api_key: Option<&str>) -> Result<Value, Error> {
         let id_path = encode_segment(id);
-        if let Some(key) = api_key {
-            let body = serde_json::json!({ "api_key": key });
-            return self.call("POST", &format!("/api/setup/providers/{id_path}/key"), Some(&body));
-        }
         let setup = self.setup()?;
-        let provider = setup
-            .get("providers")
-            .and_then(Value::as_array)
-            .and_then(|list| list.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id)));
-        let installed = provider.and_then(|item| item.get("installed")).and_then(Value::as_bool).unwrap_or(false);
-        let signed_in = provider.and_then(|item| item.get("signed_in")).and_then(Value::as_bool).unwrap_or(false);
-        if installed && signed_in {
+        let provider = setup_provider(&setup, id);
+        if provider_uses_api_key(id, provider) {
+            if let Some(key) = api_key {
+                let body = serde_json::json!({ "api_key": key });
+                return self.call("POST", &format!("/api/setup/providers/{id_path}/key"), Some(&body));
+            }
+            if flag(provider, "signed_in") {
+                return Ok(serde_json::json!({ "ok": true, "connected": true, "id": id }));
+            }
+            return Err(Error::Transport(format!("{id} connects with an API key. Pass the key to connect_provider.")));
+        }
+        if api_key.is_some() {
+            return Err(Error::Transport(format!("{id} signs in through its own CLI. Omit the API key to install or sign in.")));
+        }
+        let installed = flag(provider, "installed");
+        if installed && flag(provider, "signed_in") {
             return Ok(serde_json::json!({ "ok": true, "connected": true, "id": id }));
         }
         let action = if installed { "login" } else { "install" };
@@ -937,6 +973,22 @@ struct DocList {
     docs: Vec<Doc>,
 }
 
+fn setup_provider<'a>(setup: &'a Value, id: &str) -> Option<&'a Value> {
+    setup.get("providers").and_then(Value::as_array).and_then(|list| list.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(id)))
+}
+
+fn flag(provider: Option<&Value>, name: &str) -> bool {
+    provider.and_then(|item| item.get(name)).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// OpenRouter is a key. A provider this crate does not list yet is a key when the daemon marks `version` as `api`.
+fn provider_uses_api_key(id: &str, provider: Option<&Value>) -> bool {
+    if let Some(info) = PROVIDER_INFO.iter().find(|info| info.id == id) {
+        return info.api_key;
+    }
+    provider.and_then(|item| item.get("version")).and_then(Value::as_str) == Some("api")
+}
+
 fn document_task(kind: &str, tool: &str, title: &str, brief: Option<&str>) -> String {
     let mut task = format!("Make a {kind} with {tool}. Title: {title}. Use one cohesive theme on every page.");
     if let Some(brief) = brief {
@@ -1016,5 +1068,13 @@ mod tests {
     #[test]
     fn encodes_a_slash_in_a_run_id() {
         assert_eq!(encode_segment("run/1"), "run%2F1");
+    }
+
+    #[test]
+    fn providers_match_the_app() {
+        assert_eq!(PROVIDERS, ["claude", "agy", "grok", "codex", "opencode", "openrouter"]);
+        assert_eq!(PROVIDER_INFO.len(), PROVIDERS.len());
+        assert!(PROVIDER_INFO.iter().any(|info| info.id == "openrouter" && info.api_key));
+        assert_eq!(PROVIDER_INFO.iter().filter(|info| !info.api_key).count(), 5);
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "taskmaster-api"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 rust-version = "1.70"
 description = "Client for the Taskmaster Computer agent"

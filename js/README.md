@@ -26,7 +26,9 @@ console.log(acted.result);
 Connect a provider, save an MCP server, or start a deck. `builtinMcpUrl()` is the daemon's own `/mcp`, which already has Computer and the document tools.
 
 ```js
-await tm.connectProvider("grok");
+for (const provider of ["claude", "agy", "grok", "codex", "opencode"]) {
+  await tm.connectProvider(provider);
+}
 await tm.connectProvider("openrouter", "sk-...");
 await tm.connectMcp({
   name: "linear",
