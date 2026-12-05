@@ -25,4 +25,4 @@ Repository = "https://github.com/narensen/taskmaster-api"
 [tool.maturin]
 module-name = "taskmaster_api.native"
 python-source = "src"
-compatibility = "linux"
+compatibility = "manylinux_2_34"
