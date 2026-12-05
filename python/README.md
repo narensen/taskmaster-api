@@ -1,27 +1,30 @@
 # taskmaster-api
 
-Client for a [Taskmaster](https://github.com/narensen/Taskmaster) daemon running on your machine.
+Client for the [Taskmaster](https://github.com/narensen/Taskmaster) Computer agent running on your machine.
 
-`tm serve .` listens on `http://127.0.0.1:8737`. `GET /api/health` and `POST /api/pair` need no token. Every other `/api` route needs `Authorization: Bearer <token>`.
+`tm serve .` listens on `http://127.0.0.1:8737`. Pair first. Computer stays off until `computer_enable(True)`.
 
 ```python
 from taskmaster_api import Taskmaster
 
 tm = Taskmaster()
 tm.set_token(tm.pair("ABCD", label="laptop", kind="agent"))
+tm.computer_enable(True)
 
-accepted = tm.start("Add a command palette", yes=True)
-page = tm.events(accepted["id"])
-print(page["next"])
+session = tm.computer_start("Open Chrome and search for the weather")
+tm.computer_resume(session["id"], "Read the first forecast")
+tm.computer_cancel(session["id"])
 ```
 
-`0.1.0` covers health, pairing, projects, providers, doctor, and the run lifecycle: list, get, start, approve, reject, resume, cancel, undo, and events. `call(method, path, body)` sends any other route and returns the JSON value.
+`computer_act` sends one action on the 0–1000 screen grid. `computer_mode("virtual")` aims the agent at the isolated desktop.
 
 ```python
-doctor = tm.doctor()
-dictionary = tm.call("GET", "/api/dictionary?q=button")
+acted = tm.computer_act("open_url", url="https://example.com", capture_after=True)
+print(acted["result"])
 ```
 
-The standard library is the only dependency. The same client is published for Rust (`cargo add taskmaster-api`) and JavaScript (`npm install taskmaster-api`).
+The standard library is the only dependency. Coding-run methods (`start`, `approve`, `events`) remain. `call(method, path, body)` sends any other route.
+
+The same client is published for Rust (`cargo add taskmaster-api`) and JavaScript (`npm install taskmaster-api`).
 
 MIT © 2026 Naren Sengodan

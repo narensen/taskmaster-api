@@ -1,27 +1,30 @@
 # taskmaster-api
 
-Client for a [Taskmaster](https://github.com/narensen/Taskmaster) daemon running on your machine.
+Client for the [Taskmaster](https://github.com/narensen/Taskmaster) Computer agent running on your machine.
 
-`tm serve .` listens on `http://127.0.0.1:8737`. `GET /api/health` and `POST /api/pair` need no token. Every other `/api` route needs `Authorization: Bearer <token>`.
+`tm serve .` listens on `http://127.0.0.1:8737`. Pair first. Computer stays off until `computerEnable(true)`.
 
 ```js
 import { Taskmaster } from "taskmaster-api";
 
 const tm = new Taskmaster();
 tm.setToken(await tm.pair("ABCD", { label: "laptop", kind: "agent" }));
+await tm.computerEnable(true);
 
-const accepted = await tm.start({ prompt: "Add a command palette", yes: true });
-const page = await tm.events(accepted.id);
-console.log(page.next);
+const session = await tm.computerStart("Open Chrome and search for the weather");
+await tm.computerResume(session.id, "Read the first forecast");
+await tm.computerCancel(session.id);
 ```
 
-`0.1.0` covers health, pairing, projects, providers, doctor, and the run lifecycle: list, get, start, approve, reject, resume, cancel, undo, and events. `call(method, path, body)` sends any other route and returns the JSON body.
+`computerAct` sends one action on the 0–1000 screen grid. `computerMode("virtual")` aims the agent at the isolated desktop.
 
 ```js
-const doctor = await tm.doctor();
-const dictionary = await tm.call("GET", "/api/dictionary?q=button");
+const acted = await tm.computerAct("click_text", { text: "Search" });
+console.log(acted.result);
 ```
 
-Requires Node 18 or newer (uses `fetch`). The same client is published for Rust (`cargo add taskmaster-api`) and Python (`pip install taskmaster-api`).
+Requires Node 18 or newer. Coding-run methods (`start`, `approve`, `events`) remain. `call(method, path, body)` sends any other route.
+
+The same client is published for Rust (`cargo add taskmaster-api`) and Python (`pip install taskmaster-api`).
 
 MIT © 2026 Naren Sengodan

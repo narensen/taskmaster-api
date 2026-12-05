@@ -1,18 +1,28 @@
 # taskmaster-api
 
-Clients for a [Taskmaster](https://github.com/narensen/Taskmaster) daemon running on your machine.
+Client for the [Taskmaster](https://github.com/narensen/Taskmaster) Computer agent running on your machine.
 
-`tm serve .` listens on `http://127.0.0.1:8737`. `GET /api/health` and `POST /api/pair` need no token. Every other `/api` route needs `Authorization: Bearer <token>`. Pair with the code the daemon prints, or with a Connect token.
+Computer is off until you turn it on. This client turns it on, starts an agent on a task, steers that session, stops it, and can send one screen action itself (`click_text`, `type`, `open_url`, and the other actions the daemon accepts).
 
-`0.1.0` covers health, pairing, projects, providers, doctor, and the run lifecycle: list, get, start, approve, reject, resume, cancel, undo, and events. `call(method, path, body)` sends any other route.
+`tm serve .` listens on `http://127.0.0.1:8737`. Pair with the code the daemon prints, or with a Connect token. Everything under `/api` except health and pair needs `Authorization: Bearer <token>`.
+
+```python
+from taskmaster_api import Taskmaster
+
+tm = Taskmaster()
+tm.set_token(tm.pair("ABCD", label="laptop", kind="agent"))
+tm.computer_enable(True)
+session = tm.computer_start("Open Chrome and search for the weather")
+print(session["id"], session["status"])
+```
+
+`0.2.0` is the Computer client. Coding-run methods from `0.1.0` are still there. `call(method, path, body)` sends any other route.
 
 | Language | Directory | Package |
 | --- | --- | --- |
 | Rust | [`rust`](rust) | `cargo add taskmaster-api` |
 | JavaScript | [`js`](js) | `npm install taskmaster-api` |
 | Python | [`python`](python) | `pip install taskmaster-api` |
-
-The package name is `taskmaster-api` on [crates.io](https://crates.io/crates/taskmaster-api), [npm](https://www.npmjs.com/package/taskmaster-api), and [PyPI](https://pypi.org/project/taskmaster-api/). `taskmaster` is already used by other projects on those indexes.
 
 ```bash
 cargo test --manifest-path rust/Cargo.toml

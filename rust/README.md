@@ -1,27 +1,30 @@
 # taskmaster-api
 
-Client for a [Taskmaster](https://github.com/narensen/Taskmaster) daemon running on your machine.
+Client for the [Taskmaster](https://github.com/narensen/Taskmaster) Computer agent running on your machine.
 
-`tm serve .` listens on `http://127.0.0.1:8737`. `GET /api/health` and `POST /api/pair` need no token. Every other `/api` route needs `Authorization: Bearer <token>`.
+`tm serve .` listens on `http://127.0.0.1:8737`. Pair first. Computer stays off until `computer_enable(true)`.
 
 ```rust
-use taskmaster_api::{Client, StartRun, DEFAULT_BASE_URL};
+use taskmaster_api::{Client, ComputerTask, DEFAULT_BASE_URL};
 
 let mut tm = Client::connect(DEFAULT_BASE_URL);
-let token = tm.pair("ABCD", Some("laptop"), Some("agent"))?;
-tm.set_token(token);
+tm.set_token(tm.pair("ABCD", Some("laptop"), Some("agent"))?);
+tm.computer_enable(true)?;
 
-let accepted = tm.start(&StartRun::prompt("Add a command palette").auto_approve())?;
-let page = tm.events(&accepted.id, None)?;
-println!("{}", page.next);
+let session = tm.computer_start(&ComputerTask::new("Open Chrome and search for the weather"))?;
+let later = tm.computer_session(&session.id)?;
+tm.computer_resume(&session.id, Some("Read the first forecast"))?;
+tm.computer_cancel(&session.id)?;
 ```
 
-`0.1.0` types health, pairing, projects, providers, doctor, and the run lifecycle: list, get, start, approve, reject, resume, cancel, undo, and events. [`Client::call`](https://docs.rs/taskmaster-api) sends any other route and returns the JSON body.
+`computer_act` sends one action on the 0–1000 screen grid. `computer_mode("virtual")` aims the agent at the isolated desktop.
 
 ```rust
-let doctor = tm.doctor()?;
-let dictionary = tm.call("GET", "/api/dictionary?q=button", None)?;
+let acted = tm.computer_act("click_text", &[("text", serde_json::json!("Search"))])?;
+println!("{}", acted.result);
 ```
+
+Coding-run methods (`start`, `approve`, `events`) remain. [`Client::call`](https://docs.rs/taskmaster-api) sends any other route.
 
 The same client is published for JavaScript (`npm install taskmaster-api`) and Python (`pip install taskmaster-api`).
 

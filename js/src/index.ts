@@ -9,7 +9,7 @@
 export const DEFAULT_BASE_URL = "http://127.0.0.1:8737";
 
 /** Package version. Independent of the Taskmaster app version. */
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 
 /** The daemon refused the request, or the response was not usable JSON. `status` is `0` when no HTTP response arrived. */
 export class TaskmasterError extends Error {
@@ -115,6 +115,73 @@ export interface StartRun {
   computer_use?: boolean;
 }
 
+/** `GET /api/computer/status` and the toggle and mode replies. */
+export interface ComputerStatus {
+  enabled: boolean;
+  /** `host` or `virtual`. */
+  mode?: string;
+  display?: string | null;
+  screenshot_backend?: string | null;
+  pointer_backend?: string | null;
+  keyboard_backend?: string | null;
+  install_hint?: string | null;
+  [key: string]: unknown;
+}
+
+/** A screen frame. `data` is base64 PNG bytes. */
+export interface ComputerScreen {
+  mime: string;
+  data?: string;
+  info?: string;
+  hash?: string;
+  unchanged?: boolean;
+}
+
+/** One row from `GET /api/computer/sessions`. */
+export interface ComputerSessionSummary {
+  id: string;
+  task: string;
+  status?: string;
+  harness?: string | null;
+  model?: string | null;
+  step_count?: number;
+  agent_count?: number;
+  error?: string | null;
+  [key: string]: unknown;
+}
+
+/** A Computer agent session. */
+export interface ComputerSession {
+  id: string;
+  task: string;
+  status?: string;
+  harness?: string | null;
+  model?: string | null;
+  final_reply?: string;
+  stream_text?: string | null;
+  error?: string | null;
+  handoff?: unknown;
+  latest_screen?: ComputerScreen | null;
+  [key: string]: unknown;
+}
+
+/** Body of `POST /api/computer/sessions`. */
+export interface ComputerTask {
+  task: string;
+  bot_id?: string;
+  harness?: string;
+  model?: string;
+  parent_session_id?: string;
+  attachments?: string[];
+}
+
+/** `POST /api/computer/act`. */
+export interface ComputerActResult {
+  ok: boolean;
+  result: string;
+  screen?: ComputerScreen;
+}
+
 type FetchImpl = typeof fetch;
 
 /**
@@ -170,6 +237,73 @@ export class Taskmaster {
       throw new TaskmasterError(0, "pair response had no token");
     }
     return parsed.token;
+  }
+
+  /** `GET /api/computer/status`. */
+  computerStatus(): Promise<ComputerStatus> {
+    return this.call("GET", "/api/computer/status") as Promise<ComputerStatus>;
+  }
+
+  /** `POST /api/computer/toggle`. Turns Local computer use on or off. */
+  computerEnable(enabled: boolean): Promise<ComputerStatus> {
+    return this.call("POST", "/api/computer/toggle", { enabled }) as Promise<ComputerStatus>;
+  }
+
+  /** `POST /api/computer/mode`. `mode` is `host` or `virtual`. */
+  computerMode(mode: "host" | "virtual"): Promise<ComputerStatus> {
+    return this.call("POST", "/api/computer/mode", { mode }) as Promise<ComputerStatus>;
+  }
+
+  /** `GET /api/computer/sessions`. */
+  async computerSessions(): Promise<ComputerSessionSummary[]> {
+    const listed = (await this.call("GET", "/api/computer/sessions")) as { sessions?: ComputerSessionSummary[] };
+    return listed.sessions ?? [];
+  }
+
+  /** `POST /api/computer/sessions`. Starts the Computer agent. */
+  computerStart(task: ComputerTask | string): Promise<ComputerSession> {
+    const body = typeof task === "string" ? { task } : task;
+    return this.call("POST", "/api/computer/sessions", body) as Promise<ComputerSession>;
+  }
+
+  /** `GET /api/computer/sessions/{id}`. */
+  computerSession(id: string): Promise<ComputerSession> {
+    return this.call("GET", `/api/computer/sessions/${encodeURIComponent(id)}`) as Promise<ComputerSession>;
+  }
+
+  /** `POST /api/computer/sessions/{id}/resume`. `note` is the next instruction. */
+  computerResume(id: string, note?: string): Promise<ComputerSession> {
+    const body = note ? { note } : {};
+    return this.call("POST", `/api/computer/sessions/${encodeURIComponent(id)}/resume`, body) as Promise<ComputerSession>;
+  }
+
+  /** `POST /api/computer/sessions/{id}/cancel`. Stops the agent. */
+  computerCancel(id: string): Promise<unknown> {
+    return this.call("POST", `/api/computer/sessions/${encodeURIComponent(id)}/cancel`, {});
+  }
+
+  /** `POST /api/computer/screen`. */
+  computerScreen(): Promise<ComputerScreen> {
+    return this.call("POST", "/api/computer/screen", {}) as Promise<ComputerScreen>;
+  }
+
+  /**
+   * `POST /api/computer/act`.
+   * `action` is `click`, `click_text`, `type`, `press`, `open_url`, `open_app`, and the other names the daemon accepts.
+   * Coordinates are a 0–1000 grid.
+   */
+  computerAct(action: string, args: Record<string, unknown> = {}): Promise<ComputerActResult> {
+    return this.call("POST", "/api/computer/act", { ...args, action }) as Promise<ComputerActResult>;
+  }
+
+  /** `GET /api/computer/routines`. */
+  computerRoutines(): Promise<unknown> {
+    return this.call("GET", "/api/computer/routines");
+  }
+
+  /** `POST /api/computer/routines/{id}/run`. */
+  computerRunRoutine(id: string): Promise<unknown> {
+    return this.call("POST", `/api/computer/routines/${encodeURIComponent(id)}/run`, {});
   }
 
   /** `GET /api/runs`. */

@@ -7,21 +7,21 @@
 //!
 //! ```no_run
 //! # fn main() -> Result<(), taskmaster_api::Error> {
-//! use taskmaster_api::{Client, StartRun, DEFAULT_BASE_URL};
+//! use taskmaster_api::{Client, ComputerTask, DEFAULT_BASE_URL};
 //!
 //! let mut tm = Client::connect(DEFAULT_BASE_URL);
 //! let token = tm.pair("ABCD", Some("laptop"), Some("agent"))?;
 //! tm.set_token(token);
-//! let id = tm.start(&StartRun::prompt("Add a command palette").auto_approve())?.id;
-//! let page = tm.events(&id, None)?;
-//! println!("{} events", page.events.len());
+//! tm.computer_enable(true)?;
+//! let session = tm.computer_start(&ComputerTask::new("Open Chrome and search for the weather"))?;
+//! println!("{} {}", session.id, session.status);
 //! # Ok(())
 //! # }
 //! ```
 //!
-//! Typed methods cover health, pairing, projects, providers, doctor, and the
-//! run lifecycle. [`Client::call`] sends any other `/api` route and returns the
-//! JSON body, so a newer daemon does not need a newer client for a new route.
+//! The typed surface drives Computer: turn it on, start an agent session, steer
+//! or stop it, and send a screen action (`click_text`, `type`, `open_url`, …).
+//! Coding runs stay available. [`Client::call`] sends any other `/api` route.
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -282,6 +282,179 @@ impl StartRun {
     }
 }
 
+/// What this machine can do for Computer. `GET /api/computer/status`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ComputerStatus {
+    /// Local computer use is on.
+    pub enabled: bool,
+    /// `host` (your screen) or `virtual` (the isolated desktop).
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Display the agent is aimed at, when one is connected.
+    #[serde(default)]
+    pub display: Option<String>,
+    /// How screenshots are taken.
+    #[serde(default)]
+    pub screenshot_backend: Option<String>,
+    /// How the pointer is moved.
+    #[serde(default)]
+    pub pointer_backend: Option<String>,
+    /// How keys are sent.
+    #[serde(default)]
+    pub keyboard_backend: Option<String>,
+    /// What to install when a backend is missing.
+    #[serde(default)]
+    pub install_hint: Option<String>,
+    /// Every other field the daemon sent.
+    #[serde(default, flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A frame from `POST /api/computer/screen` or from an action that captured one.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ComputerScreen {
+    /// `image/png` for a full capture.
+    pub mime: String,
+    /// Base64 image bytes. Absent when a preview reports `unchanged`.
+    #[serde(default)]
+    pub data: Option<String>,
+    /// Text map of the screen, when the daemon made one.
+    #[serde(default)]
+    pub info: Option<String>,
+    /// Hash of a compact preview.
+    #[serde(default)]
+    pub hash: Option<String>,
+    /// The compact preview matched `since_hash`.
+    #[serde(default)]
+    pub unchanged: bool,
+}
+
+/// One Computer session in `GET /api/computer/sessions`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ComputerSessionSummary {
+    /// Session id.
+    pub id: String,
+    /// The task the agent was given.
+    pub task: String,
+    /// `running`, `done`, `failed`, `cancelled`, or `needs_you`.
+    #[serde(default)]
+    pub status: String,
+    /// Provider driving the agent.
+    #[serde(default)]
+    pub harness: Option<String>,
+    /// Model, when one was chosen.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// Tool steps so far.
+    #[serde(default)]
+    pub step_count: u64,
+    /// Agents on the Computer Team.
+    #[serde(default)]
+    pub agent_count: u64,
+    /// Failure text, when the session failed.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Every other field the daemon sent.
+    #[serde(default, flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// One Computer agent session, including its steps and the latest screen.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ComputerSession {
+    /// Session id.
+    pub id: String,
+    /// The task the agent was given.
+    pub task: String,
+    /// `running`, `done`, `failed`, `cancelled`, or `needs_you`.
+    #[serde(default)]
+    pub status: String,
+    /// Provider driving the agent.
+    #[serde(default)]
+    pub harness: Option<String>,
+    /// Model, when one was chosen.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// What the agent said when it finished.
+    #[serde(default)]
+    pub final_reply: String,
+    /// Text streamed so far.
+    #[serde(default)]
+    pub stream_text: Option<String>,
+    /// Failure text.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Set when the agent is waiting for a person.
+    #[serde(default)]
+    pub handoff: Option<Value>,
+    /// Last screenshot the agent took.
+    #[serde(default)]
+    pub latest_screen: Option<ComputerScreen>,
+    /// Agents, steps, and every other field the daemon sent.
+    #[serde(default, flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Body of `POST /api/computer/sessions`. This starts the Computer agent.
+#[derive(Debug, Clone, Serialize)]
+pub struct ComputerTask {
+    /// What the agent should do.
+    pub task: String,
+    /// Bot id. The daemon uses its default bot when this is omitted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
+    /// Provider id, such as `grok` or `claude`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    /// Model id for that provider.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Continue a previous session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    /// Paths of files to hand the agent.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
+}
+
+impl ComputerTask {
+    /// A task for the default bot and provider.
+    pub fn new(task: impl Into<String>) -> Self {
+        Self {
+            task: task.into(),
+            bot_id: None,
+            harness: None,
+            model: None,
+            parent_session_id: None,
+            attachments: Vec::new(),
+        }
+    }
+
+    /// Drive this session with `harness`.
+    pub fn harness(mut self, harness: impl Into<String>) -> Self {
+        self.harness = Some(harness.into());
+        self
+    }
+
+    /// Drive this session with `model`.
+    pub fn model(mut self, model: impl Into<String>) -> Self {
+        self.model = Some(model.into());
+        self
+    }
+}
+
+/// `POST /api/computer/act`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ComputerActResult {
+    /// The action ran.
+    pub ok: bool,
+    /// What the daemon did.
+    pub result: String,
+    /// A new frame, when the action asked for one.
+    #[serde(default)]
+    pub screen: Option<ComputerScreen>,
+}
+
 /// HTTP client for one Taskmaster daemon.
 ///
 /// The client is synchronous. A token set here is sent on every request,
@@ -361,6 +534,84 @@ impl Client {
             .filter(|token| !token.is_empty())
             .map(str::to_string)
             .ok_or_else(|| Error::Decode("pair response had no token".to_string()))
+    }
+
+    /// `GET /api/computer/status`.
+    pub fn computer_status(&self) -> Result<ComputerStatus, Error> {
+        self.call_json("GET", "/api/computer/status", None)
+    }
+
+    /// `POST /api/computer/toggle`. Turns Local computer use on or off.
+    pub fn computer_enable(&self, enabled: bool) -> Result<ComputerStatus, Error> {
+        let body = serde_json::json!({ "enabled": enabled });
+        self.call_json("POST", "/api/computer/toggle", Some(&body))
+    }
+
+    /// `POST /api/computer/mode`. `mode` is `host` or `virtual`.
+    pub fn computer_mode(&self, mode: &str) -> Result<ComputerStatus, Error> {
+        let body = serde_json::json!({ "mode": mode });
+        self.call_json("POST", "/api/computer/mode", Some(&body))
+    }
+
+    /// `GET /api/computer/sessions`.
+    pub fn computer_sessions(&self) -> Result<Vec<ComputerSessionSummary>, Error> {
+        let listed: SessionList = self.call_json("GET", "/api/computer/sessions", None)?;
+        Ok(listed.sessions)
+    }
+
+    /// `POST /api/computer/sessions`. Starts the Computer agent on `task`.
+    pub fn computer_start(&self, task: &ComputerTask) -> Result<ComputerSession, Error> {
+        let body = serde_json::to_value(task).map_err(|err| Error::Decode(err.to_string()))?;
+        self.call_json("POST", "/api/computer/sessions", Some(&body))
+    }
+
+    /// `GET /api/computer/sessions/{id}`.
+    pub fn computer_session(&self, id: &str) -> Result<ComputerSession, Error> {
+        self.call_json("GET", &format!("/api/computer/sessions/{}", encode_segment(id)), None)
+    }
+
+    /// `POST /api/computer/sessions/{id}/resume`. `note` is the next instruction.
+    pub fn computer_resume(&self, id: &str, note: Option<&str>) -> Result<ComputerSession, Error> {
+        let body = match note {
+            Some(note) => serde_json::json!({ "note": note }),
+            None => serde_json::json!({}),
+        };
+        self.call_json("POST", &format!("/api/computer/sessions/{}/resume", encode_segment(id)), Some(&body))
+    }
+
+    /// `POST /api/computer/sessions/{id}/cancel`. Stops the agent.
+    pub fn computer_cancel(&self, id: &str) -> Result<Value, Error> {
+        self.call("POST", &format!("/api/computer/sessions/{}/cancel", encode_segment(id)), Some(&serde_json::json!({})))
+    }
+
+    /// `POST /api/computer/screen`. PNG bytes are base64 in [`ComputerScreen::data`].
+    pub fn computer_screen(&self) -> Result<ComputerScreen, Error> {
+        self.call_json("POST", "/api/computer/screen", Some(&serde_json::json!({})))
+    }
+
+    /// `POST /api/computer/act`.
+    ///
+    /// `action` is one of `click`, `click_text`, `type`, `press`, `scroll`, `open_url`,
+    /// `open_app`, `switch_app`, `wait`, `batch`, and the other names the daemon accepts.
+    /// Coordinates are a 0–1000 grid. `args` holds the fields for that action
+    /// (`text`, `url`, `x`, `y`, `key`, …).
+    pub fn computer_act(&self, action: &str, args: &[(&str, Value)]) -> Result<ComputerActResult, Error> {
+        let mut body = Map::new();
+        body.insert("action".to_string(), Value::String(action.to_string()));
+        for (key, value) in args {
+            body.insert((*key).to_string(), value.clone());
+        }
+        self.call_json("POST", "/api/computer/act", Some(&Value::Object(body)))
+    }
+
+    /// `GET /api/computer/routines`.
+    pub fn computer_routines(&self) -> Result<Value, Error> {
+        self.call("GET", "/api/computer/routines", None)
+    }
+
+    /// `POST /api/computer/routines/{id}/run`. Starts that saved routine now.
+    pub fn computer_run_routine(&self, id: &str) -> Result<Value, Error> {
+        self.call("POST", &format!("/api/computer/routines/{}/run", encode_segment(id)), Some(&serde_json::json!({})))
     }
 
     /// `GET /api/runs`.
@@ -467,6 +718,11 @@ impl Client {
         let value = self.call(method, path, body)?;
         serde_json::from_value(value).map_err(|err| Error::Decode(err.to_string()))
     }
+}
+
+#[derive(Deserialize)]
+struct SessionList {
+    sessions: Vec<ComputerSessionSummary>,
 }
 
 fn note_body(note: Option<&str>) -> Value {

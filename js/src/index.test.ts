@@ -29,7 +29,7 @@ async function withDaemon(run: (baseUrl: string) => Promise<void>): Promise<void
       send(res, body.includes('"good"') ? 200 : 401, body.includes('"good"') ? { token: "tok-1" } : { error: "that code was refused" });
       return;
     }
-    if (!authed && (url.startsWith("/api/runs") || url === "/api/doctor")) {
+    if (!authed && (url.startsWith("/api/runs") || url === "/api/doctor" || url.startsWith("/api/computer"))) {
       send(res, 401, { error: "a token is required" });
       return;
     }
@@ -55,6 +55,38 @@ async function withDaemon(run: (baseUrl: string) => Promise<void>): Promise<void
     }
     if (req.method === "GET" && url === "/api/doctor") {
       send(res, 200, { ok: true });
+      return;
+    }
+    if (req.method === "GET" && url === "/api/computer/status") {
+      send(res, 200, { enabled: false, mode: "host", install_hint: "turn it on" });
+      return;
+    }
+    if (req.method === "POST" && url === "/api/computer/toggle" && body.includes('"enabled":true')) {
+      send(res, 200, { enabled: true, mode: "host" });
+      return;
+    }
+    if (req.method === "POST" && url === "/api/computer/sessions" && body.includes("weather")) {
+      send(res, 200, { id: "cs-1", task: "Open Chrome and search for the weather", status: "running", harness: "grok", final_reply: "" });
+      return;
+    }
+    if (req.method === "GET" && url === "/api/computer/sessions") {
+      send(res, 200, { sessions: [{ id: "cs-1", task: "Open Chrome and search for the weather", status: "running", step_count: 1, agent_count: 1 }] });
+      return;
+    }
+    if (req.method === "GET" && url === "/api/computer/sessions/cs-1") {
+      send(res, 200, { id: "cs-1", task: "Open Chrome and search for the weather", status: "done", final_reply: "It is 72 F.", latest_screen: null });
+      return;
+    }
+    if (req.method === "POST" && url === "/api/computer/sessions/cs-1/resume" && body.includes("forecast")) {
+      send(res, 200, { id: "cs-1", task: "Open Chrome and search for the weather", status: "running", final_reply: "" });
+      return;
+    }
+    if (req.method === "POST" && url === "/api/computer/sessions/cs-1/cancel") {
+      send(res, 200, { ok: true });
+      return;
+    }
+    if (req.method === "POST" && url === "/api/computer/act" && body.includes("click_text") && body.includes("Search")) {
+      send(res, 200, { ok: true, result: "clicked Search" });
       return;
     }
     send(res, 404, { error: "no such route" });
@@ -104,6 +136,21 @@ test("talks to the daemon surface", async () => {
     assert.equal(page.next, 2);
     assert.equal(page.events.length, 1);
     assert.deepEqual(await tm.doctor(), { ok: true });
+
+    const status = await tm.computerStatus();
+    assert.equal(status.enabled, false);
+    assert.equal(status.mode, "host");
+    assert.equal((await tm.computerEnable(true)).enabled, true);
+    const started = await tm.computerStart("Open Chrome and search for the weather");
+    assert.equal(started.id, "cs-1");
+    assert.equal(started.status, "running");
+    assert.equal((await tm.computerSessions())[0].step_count, 1);
+    assert.equal((await tm.computerSession("cs-1")).final_reply, "It is 72 F.");
+    assert.equal((await tm.computerResume("cs-1", "Read the forecast")).status, "running");
+    assert.deepEqual(await tm.computerCancel("cs-1"), { ok: true });
+    const acted = await tm.computerAct("click_text", { text: "Search" });
+    assert.equal(acted.ok, true);
+    assert.equal(acted.result, "clicked Search");
 
     tm.clearToken();
     await assert.rejects(tm.runs(), (err: unknown) => {

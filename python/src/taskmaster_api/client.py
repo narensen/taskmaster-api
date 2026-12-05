@@ -12,7 +12,7 @@ import urllib.request
 from typing import Any, Mapping, Optional
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8737"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 
 class TaskmasterError(Exception):
@@ -64,6 +64,84 @@ class Taskmaster:
         if not isinstance(token, str) or not token:
             raise TaskmasterError(0, "pair response had no token")
         return token
+
+    def computer_status(self) -> dict[str, Any]:
+        """``GET /api/computer/status``."""
+        return self._object(self.call("GET", "/api/computer/status"))
+
+    def computer_enable(self, enabled: bool) -> dict[str, Any]:
+        """``POST /api/computer/toggle``. Turns Local computer use on or off."""
+        return self._object(self.call("POST", "/api/computer/toggle", {"enabled": enabled}))
+
+    def computer_mode(self, mode: str) -> dict[str, Any]:
+        """``POST /api/computer/mode``. ``mode`` is ``host`` or ``virtual``."""
+        return self._object(self.call("POST", "/api/computer/mode", {"mode": mode}))
+
+    def computer_sessions(self) -> list[Any]:
+        """``GET /api/computer/sessions``."""
+        listed = self._object(self.call("GET", "/api/computer/sessions"))
+        sessions = listed.get("sessions")
+        if not isinstance(sessions, list):
+            raise TaskmasterError(0, "sessions response had no list")
+        return sessions
+
+    def computer_start(
+        self,
+        task: str,
+        *,
+        bot_id: Optional[str] = None,
+        harness: Optional[str] = None,
+        model: Optional[str] = None,
+        parent_session_id: Optional[str] = None,
+        attachments: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        """``POST /api/computer/sessions``. Starts the Computer agent on ``task``."""
+        body: dict[str, Any] = {"task": task}
+        if bot_id is not None:
+            body["bot_id"] = bot_id
+        if harness is not None:
+            body["harness"] = harness
+        if model is not None:
+            body["model"] = model
+        if parent_session_id is not None:
+            body["parent_session_id"] = parent_session_id
+        if attachments:
+            body["attachments"] = attachments
+        return self._object(self.call("POST", "/api/computer/sessions", body))
+
+    def computer_session(self, session_id: str) -> dict[str, Any]:
+        """``GET /api/computer/sessions/{id}``."""
+        return self._object(self.call("GET", f"/api/computer/sessions/{_segment(session_id)}"))
+
+    def computer_resume(self, session_id: str, note: Optional[str] = None) -> dict[str, Any]:
+        """``POST /api/computer/sessions/{id}/resume``. ``note`` is the next instruction."""
+        body: dict[str, Any] = {"note": note} if note else {}
+        return self._object(self.call("POST", f"/api/computer/sessions/{_segment(session_id)}/resume", body))
+
+    def computer_cancel(self, session_id: str) -> Any:
+        """``POST /api/computer/sessions/{id}/cancel``. Stops the agent."""
+        return self.call("POST", f"/api/computer/sessions/{_segment(session_id)}/cancel", {})
+
+    def computer_screen(self) -> dict[str, Any]:
+        """``POST /api/computer/screen``. ``data`` is base64 PNG bytes."""
+        return self._object(self.call("POST", "/api/computer/screen", {}))
+
+    def computer_act(self, action: str, **args: Any) -> dict[str, Any]:
+        """``POST /api/computer/act``.
+
+        ``action`` is ``click``, ``click_text``, ``type``, ``press``, ``open_url``,
+        ``open_app``, and the other names the daemon accepts. Coordinates are a
+        0–1000 grid.
+        """
+        return self._object(self.call("POST", "/api/computer/act", {"action": action, **args}))
+
+    def computer_routines(self) -> Any:
+        """``GET /api/computer/routines``."""
+        return self.call("GET", "/api/computer/routines")
+
+    def computer_run_routine(self, routine_id: str) -> Any:
+        """``POST /api/computer/routines/{id}/run``."""
+        return self.call("POST", f"/api/computer/routines/{_segment(routine_id)}/run", {})
 
     def runs(self) -> dict[str, Any]:
         """``GET /api/runs``. The body is ``{"runs": [...], "seq": n}``."""

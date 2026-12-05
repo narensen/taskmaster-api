@@ -1,14 +1,14 @@
 [package]
 name = "taskmaster-api"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 rust-version = "1.70"
-description = "Client for the Taskmaster local daemon HTTP API"
+description = "Client for the Taskmaster Computer agent"
 license = "MIT"
 repository = "https://github.com/narensen/taskmaster-api"
 homepage = "https://github.com/narensen/taskmaster-api"
 readme = "README.md"
-keywords = ["taskmaster", "http", "client", "api"]
+keywords = ["taskmaster", "computer", "agent", "api"]
 categories = ["api-bindings"]
 authors = ["Naren Sengodan"]
 

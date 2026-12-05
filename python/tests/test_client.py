@@ -32,7 +32,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._send(401, {"error": "that code was refused"})
             return
-        if not authed and (path.startswith("/api/runs") or path == "/api/doctor"):
+        if not authed and (path.startswith("/api/runs") or path == "/api/doctor" or path.startswith("/api/computer")):
             self._send(401, {"error": "a token is required"})
             return
         if method == "GET" and path == "/api/runs":
@@ -52,6 +52,30 @@ class Handler(BaseHTTPRequestHandler):
             return
         if method == "GET" and path == "/api/doctor":
             self._send(200, {"ok": True})
+            return
+        if method == "GET" and path == "/api/computer/status":
+            self._send(200, {"enabled": False, "mode": "host", "install_hint": "turn it on"})
+            return
+        if method == "POST" and path == "/api/computer/toggle" and '"enabled": true' in body:
+            self._send(200, {"enabled": True, "mode": "host"})
+            return
+        if method == "POST" and path == "/api/computer/sessions" and "weather" in body:
+            self._send(200, {"id": "cs-1", "task": "Open Chrome and search for the weather", "status": "running", "harness": "grok", "final_reply": ""})
+            return
+        if method == "GET" and path == "/api/computer/sessions":
+            self._send(200, {"sessions": [{"id": "cs-1", "task": "Open Chrome and search for the weather", "status": "running", "step_count": 1, "agent_count": 1}]})
+            return
+        if method == "GET" and path == "/api/computer/sessions/cs-1":
+            self._send(200, {"id": "cs-1", "task": "Open Chrome and search for the weather", "status": "done", "final_reply": "It is 72 F.", "latest_screen": None})
+            return
+        if method == "POST" and path == "/api/computer/sessions/cs-1/resume" and "forecast" in body:
+            self._send(200, {"id": "cs-1", "task": "Open Chrome and search for the weather", "status": "running", "final_reply": ""})
+            return
+        if method == "POST" and path == "/api/computer/sessions/cs-1/cancel":
+            self._send(200, {"ok": True})
+            return
+        if method == "POST" and path == "/api/computer/act" and "click_text" in body and "Search" in body:
+            self._send(200, {"ok": True, "result": "clicked Search"})
             return
         self._send(404, {"error": "no such route"})
 
@@ -100,6 +124,21 @@ class ClientTest(unittest.TestCase):
             self.assertEqual(page["next"], 2)
             self.assertEqual(len(page["events"]), 1)
             self.assertEqual(tm.doctor(), {"ok": True})
+
+            status = tm.computer_status()
+            self.assertFalse(status["enabled"])
+            self.assertEqual(status["mode"], "host")
+            self.assertTrue(tm.computer_enable(True)["enabled"])
+            started = tm.computer_start("Open Chrome and search for the weather")
+            self.assertEqual(started["id"], "cs-1")
+            self.assertEqual(started["status"], "running")
+            self.assertEqual(tm.computer_sessions()[0]["step_count"], 1)
+            self.assertEqual(tm.computer_session("cs-1")["final_reply"], "It is 72 F.")
+            self.assertEqual(tm.computer_resume("cs-1", "Read the forecast")["status"], "running")
+            self.assertEqual(tm.computer_cancel("cs-1"), {"ok": True})
+            acted = tm.computer_act("click_text", text="Search")
+            self.assertTrue(acted["ok"])
+            self.assertEqual(acted["result"], "clicked Search")
 
             tm.clear_token()
             with self.assertRaises(TaskmasterError) as missing:

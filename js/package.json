@@ -1,7 +1,7 @@
 {
   "name": "taskmaster-api",
-  "version": "0.1.0",
-  "description": "Client for the Taskmaster local daemon HTTP API",
+  "version": "0.2.0",
+  "description": "Client for the Taskmaster Computer agent",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
